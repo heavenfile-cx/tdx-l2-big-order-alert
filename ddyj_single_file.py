@@ -27,6 +27,7 @@ import csv
 
 sys.path.insert(0, r"c:\Users\Administrator\Documents\trae_projects\L2 DLL")
 from tdx_unified_server_with_consumer import init_consumer_only, get_consumer_api
+from shared_storage import get_shared_storage, SnapshotData
 
 
 # ==================== 数据模型 ====================
@@ -807,13 +808,31 @@ class ConsumerDataSource:
 
     def _reading_loop(self, interval: float):
         """读取循环"""
+        consecutive_errors = 0
+        max_consecutive_errors = 10
+
         while self.running and self.connected:
             try:
                 self._read_and_process_data()
+                consecutive_errors = 0
                 time.sleep(interval)
+            except FileNotFoundError as e:
+                consecutive_errors += 1
+                if consecutive_errors <= 3:
+                    self.logger.warning(f"共享文件不存在，等待重试... ({consecutive_errors}/{max_consecutive_errors})")
+                if consecutive_errors >= max_consecutive_errors:
+                    self.logger.error(f"共享文件连续不存在超过{max_consecutive_errors}次，暂停读取")
+                    time.sleep(5)
+                else:
+                    time.sleep(1)
             except Exception as e:
-                self.logger.error(f"读取循环错误: {e}")
-                time.sleep(1)
+                consecutive_errors += 1
+                self.logger.error(f"读取循环错误 ({consecutive_errors}/{max_consecutive_errors}): {e}")
+                if consecutive_errors >= max_consecutive_errors:
+                    self.logger.error("连续错误过多，暂停读取5秒")
+                    time.sleep(5)
+                else:
+                    time.sleep(1)
 
     def _read_and_process_data(self):
         """读取并处理数据"""
@@ -892,6 +911,168 @@ class ConsumerDataSource:
             "running": self.running,
             "callbacks_registered": len(self.callbacks),
             "stocks_tracked": len(self.stock_blocks)
+        }
+
+
+# ==================== 文件共享数据源 ====================
+class SharedStorageDataSource:
+    """基于 shared_storage.py 的数据源"""
+
+    def __init__(self):
+        self.storage = None
+        self.connected = False
+        self.callbacks = {}
+        self.reading_thread = None
+        self.running = False
+        self.stock_blocks = {}
+        self._subscribe_stocks = set()
+        self._last_snapshots = {}
+        self._block_loader = None
+        self._last_file_check = 0
+        self.logger = logging.getLogger(__name__ + ".SharedStorageDataSource")
+        self.logger.info("初始化SharedStorage数据源")
+
+    def set_subscribe_stocks(self, stocks: set):
+        """设置订阅股票列表"""
+        self._subscribe_stocks = stocks
+
+    def connect(self) -> bool:
+        """连接到数据服务器"""
+        try:
+            self.storage = get_shared_storage()
+            if not self.storage:
+                self.logger.error("无法获取SharedStorage实例")
+                return False
+
+            self._load_block_data()
+            self.connected = True
+            self.logger.info("已连接到SharedStorage")
+            return True
+
+        except Exception as e:
+            self.logger.error(f"连接SharedStorage失败: {e}")
+            return False
+
+    def _load_block_data(self):
+        """加载本地板块数据"""
+        try:
+            from tdx_unified_server_with_consumer import BlockLoader
+            self._block_loader = BlockLoader()
+            self._block_loader.load()
+            block_count = len(self._block_loader._block_to_stocks) if hasattr(self._block_loader, '_block_to_stocks') else 0
+            self.logger.info(f"板块数据加载完成: {block_count} 个板块")
+        except Exception as e:
+            self.logger.warning(f"加载板块数据失败: {e}")
+            self._block_loader = None
+
+    def get_block_stocks(self, block_name: str) -> List[str]:
+        """通过本地板块数据获取成分股"""
+        if self._block_loader:
+            return self._block_loader.get_block_stocks(block_name)
+        return []
+
+    def register_callback(self, data_type: str, callback: Callable):
+        """注册数据回调"""
+        self.callbacks[data_type] = callback
+        self.logger.info(f"注册 {data_type} 回调")
+
+    def start_reading_loop(self, interval: float = 0.5):
+        """启动读取循环"""
+        if self.reading_thread and self.reading_thread.is_alive():
+            return
+
+        self.running = True
+        self.reading_thread = threading.Thread(
+            target=self._reading_loop,
+            args=(interval,),
+            daemon=True
+        )
+        self.reading_thread.start()
+        self.logger.info("启动数据读取循环")
+
+    def _reading_loop(self, interval: float):
+        """读取循环"""
+        while self.running and self.connected:
+            try:
+                self._read_and_process_data()
+                time.sleep(interval)
+            except Exception as e:
+                self.logger.error(f"读取循环错误: {e}")
+                time.sleep(1)
+
+    def _read_and_process_data(self):
+        """读取并处理数据"""
+        if not self.storage or not self.connected:
+            return
+
+        try:
+            if not self.callbacks:
+                return
+
+            if "stock_realtime" not in self.callbacks:
+                return
+
+            snapshots = self.storage.get_snapshots()
+            for code in self._subscribe_stocks:
+                if code in snapshots:
+                    snap = snapshots[code]
+                    if self._is_updated(code, snap):
+                        data_packet = {
+                            "type": "stock_realtime",
+                            "data": {
+                                "code": snap.get("code"),
+                                "name": snap.get("name"),
+                                "price": snap.get("last_price"),
+                                "open": snap.get("open"),
+                                "high": snap.get("high"),
+                                "low": snap.get("low"),
+                                "pre_close": snap.get("close"),
+                                "volume": snap.get("volume"),
+                                "amount": snap.get("amount"),
+                                "direction": 1,
+                                "time": snap.get("timestamp"),
+                                "blocks": []
+                            }
+                        }
+                        callback = self.callbacks["stock_realtime"]
+                        callback(data_packet)
+                        self._last_snapshots[code] = snap
+
+        except Exception as e:
+            self.logger.error(f"读取数据处理错误: {e}")
+
+    def _is_updated(self, code: str, snap: Dict) -> bool:
+        """检查快照是否更新"""
+        last = self._last_snapshots.get(code)
+        if not last:
+            return True
+        return last.get("timestamp") != snap.get("timestamp")
+
+    def get_stock_blocks(self, code: str) -> List[str]:
+        """获取股票所属板块"""
+        return self.stock_blocks.get(code, [])
+
+    def get_all_blocks(self) -> Dict[str, List[str]]:
+        """获取所有股票的板块映射"""
+        return self.stock_blocks.copy()
+
+    def disconnect(self):
+        """断开连接"""
+        self.running = False
+        self.connected = False
+
+        if self.reading_thread:
+            self.reading_thread.join(timeout=2)
+
+        self.logger.info("SharedStorage数据源已断开")
+
+    def get_stats(self) -> Dict[str, Any]:
+        """获取统计信息"""
+        return {
+            "connected": self.connected,
+            "running": self.running,
+            "callbacks_registered": len(self.callbacks),
+            "stocks_tracked": len(self._subscribe_stocks)
         }
 
 
@@ -1518,9 +1699,9 @@ class DDYJSystem:
             self.logger.info("初始化ConsumerAPI共享内存...")
             init_consumer_only("tdx_l2_shared_mem")
 
-            # 1. 创建ConsumerAPI数据源
-            self.logger.info("连接ConsumerAPI数据源...")
-            self.data_source = ConsumerDataSource()
+            # 1. 创建SharedStorage数据源
+            self.logger.info("连接SharedStorage数据源...")
+            self.data_source = SharedStorageDataSource()
 
             if not self.data_source.connect():
                 self.logger.error("连接数据服务器失败")

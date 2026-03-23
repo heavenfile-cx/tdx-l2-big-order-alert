@@ -22,6 +22,75 @@
 **说明**: 客户端接入前必须确认服务器是正式还是模拟模式，避免在错误模式下调试浪费时间。
 **检查方法**: 查看日志中"数据模式: real"或"数据模式: mock"
 
+### 规范5: 服务器架构已重构为文件共享
+**日期**: 2026-03-23
+**说明**: 服务器改用 multiprocessing.Manager().dict() 和文件共享 (data/shared/)，不再使用共享内存。
+**客户端适配**: 需要更新 ddyj_single_file.py 使用 SharedStorageDataSource。
+
+---
+
+## 改动2: 数据源从 ConsumerAPI 迁移到 SharedStorage
+**日期**: 2026-03-23
+**说明**: 服务器架构重构，客户端需要适配新的 shared_storage 数据源。
+
+### 改动内容:
+1. 新增 import: `from shared_storage import get_shared_storage, SnapshotData`
+2. 新增类: `SharedStorageDataSource` (替代 ConsumerDataSource)
+3. 修改主函数中数据源创建: `ConsumerDataSource()` → `SharedStorageDataSource()`
+
+### SharedStorageDataSource 特性:
+- 通过文件 (data/shared/snapshots.json) 读取股票快照
+- 每0.5秒轮询一次（比 ConsumerAPI 慢，但更稳定）
+- 支持注册 stock_realtime 回调
+- 内置板块数据加载 (BlockLoader)，支持 get_block_stocks()
+
+### 备份:
+- 备份文件: `backup/ddyj_single_file_backup_20260323.py`
+- 备份文件v2: `backup/ddyj_single_file_backup_20260323_v2.py` (优化后)
+
+---
+
+## 改动3: SharedStorageDataSource 优化
+**日期**: 2026-03-23
+
+### 优化内容:
+1. **新增 get_block_stocks() 方法** - 支持板块成分股查询
+2. **新增 _load_block_data() 方法** - 连接时自动加载本地板块数据
+3. **新增读取循环错误处理** - FileNotFoundError 时渐进式等待，连续10次错误后暂停5秒
+
+### 测试结果:
+- 绿色电力: 372只 ✅ (本地BlockLoader)
+- 持仓: 6只 ✅
+- 持仓 且 绿色电力: 378只 ✅
+- 电力: 3只 ✅ (服务器 SharedStorage)
+- 新能源: 2只 ✅ (服务器 SharedStorage)
+- 银行: 3只 ✅ (服务器 SharedStorage)
+
+---
+
+## 改动4: 服务器支持板块数据接口
+**日期**: 2026-03-23
+
+### 服务器更新:
+- `blocks.json` 格式改为扁平化结构
+- `SharedStorage.get_block_stocks()` 正常工作
+
+### 客户端验证:
+- 电力: 3只 ✅
+- 新能源: 2只 ✅
+- 银行: 3只 ✅
+
+---
+
+## 架构优势（已验证）:
+
+| 优势 | 说明 |
+|------|------|
+| 代码共享 | 双方使用同一份 shared_storage.py |
+| 格式统一 | 数据结构由类定义，自动保证一致 |
+| 无需沟通 | 修改一处，双方自动同步 |
+| 版本控制 | Git提交后，双方pull即可 |
+
 ---
 
 ## 改动1: alias_to_block 别名映射

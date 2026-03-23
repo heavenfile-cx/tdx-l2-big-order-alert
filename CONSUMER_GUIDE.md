@@ -337,3 +337,129 @@ python your_consumer.py
 - 项目说明书: `README.md`
 - 开发文档: `DEVELOPMENT.md`
 - 问题记录: `ISSUES.md`
+
+---
+
+## 多消费者架构设计
+
+### 架构核心优势
+
+本架构采用 **发布-订阅模式**，支持多个消费业务**同时独立连接**，互不影响。
+
+```
+┌─────────────────┐
+│  TDXDataServer  │  (发布者)
+│  (数据服务器)    │
+└────────┬────────┘
+         │ 写入文件
+         ▼
+┌─────────────────────────────────┐
+│       data/shared/              │
+│  - alerts.json (预警信号)        │
+│  - snapshots.json (快照数据)     │
+└─────────────────────────────────┘
+         │ 独立读取
+    ┌────┴────┬────────────┐
+    ▼         ▼            ▼
+┌────────┐ ┌────────┐ ┌────────┐
+│消费者A │ │消费者B │ │消费者C │
+│大单监控│ │板块分析│ │日志归档│
+└────────┘ └────────┘ └────────┘
+```
+
+### 为什么多消费者不会冲突？
+
+| 特性 | 说明 |
+|------|------|
+| **数据只写一次** | 服务器生成预警后写入文件，所有消费者可同时读取 |
+| **无锁读取** | 文件读取是操作系统级别的只读共享操作，不会互相阻塞 |
+| **状态自维护** | 每个消费者独立维护自己的处理进度，不影响其他消费者 |
+| **业务隔离** | 不同消费者可关注不同数据类型或股票 |
+
+### 多消费者示例场景
+
+```python
+# 消费者A - 大单监控
+class BigOrderConsumer:
+    def process_alert(self, signal):
+        if signal.alert_type in ["BIG BUY", "BIG SELL"]:
+            self.send_feishu(signal)
+
+# 消费者B - 板块分析
+class BlockAnalyticsConsumer:
+    def process_alert(self, signal):
+        block = self.get_stock_block(signal.code)
+        self.update_block_flow(block, signal)
+
+# 消费者C - 日志归档
+class LogArchiveConsumer:
+    def process_alert(self, signal):
+        self.save_to_database(signal)
+```
+
+### 文件清理策略（重要）
+
+| 策略 | 说明 |
+|------|------|
+| **服务器定期清理** | 服务器负责删除1小时前的过期文件 |
+| **消费者只读不删** | 消费者处理成功后只更新自己的状态记录 |
+| **状态持久化** | 消费者记录最后处理的索引号，重启后可续接 |
+
+### 状态同步示例
+
+```python
+class ConsumerWithState:
+    def __init__(self, state_file="consumer_state.json"):
+        self.state_file = state_file
+        self.last_index = self._load_state()
+
+    def _load_state(self) -> int:
+        if os.path.exists(self.state_file):
+            with open(self.state_file) as f:
+                return json.load(f).get("last_index", 0)
+        return 0
+
+    def _save_state(self):
+        with open(self.state_file, "w") as f:
+            json.dump({"last_index": self.last_index}, f)
+
+    def run(self):
+        while True:
+            new_alerts = self.storage.get_new_alerts(self.last_index)
+            for alert in new_alerts:
+                self.process(alert)
+            self.last_index += len(new_alerts)
+            self._save_state()  # 持久化状态
+            time.sleep(0.01)
+```
+
+### 扩展性说明
+
+| 场景 | 操作 |
+|------|------|
+| 新增消费业务 | 只需启动新进程，指向同一共享目录 |
+| 修改消费逻辑 | 只修改该消费者，不影响服务器和其他消费者 |
+| 消费者崩溃重启 | 读取本地状态文件，从上次位置继续 |
+
+### 潜在边界与优化
+
+| 边界情况 | 建议 |
+|----------|------|
+| 消费者极多（>10个） | 降低轮询频率到1秒或更长 |
+| 磁盘I/O压力大 | 考虑使用内存映射文件优化 |
+| 数据格式升级 | 保持版本号字段，兼容旧消费者 |
+
+### 共享文件说明
+
+所有消费者和服务器必须对以下路径达成共识：
+
+```
+data/shared/
+├── alerts.json      # 预警信号（所有消费者可读）
+├── snapshots.json   # 快照数据（所有消费者可读）
+├── status.json      # 服务器状态
+└── .lock           # 文件锁（自动管理）
+```
+
+**服务器职责**：写入数据、定期清理过期文件
+**消费者职责**：读取数据、维护自身状态

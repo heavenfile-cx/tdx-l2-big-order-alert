@@ -178,6 +178,28 @@ ddyj_single_file.py → 写入CSV → ddyj_csv_monitor.py → TQ信号列表
 | 飞书通知 | ✅ | 正常工作 |
 | CSV文件生成 | ✅ | 正常工作 |
 | TQ信号列表 | ❌ | 接口可调用但不显示 |
+| SharedStorage数据源 | ✅ | 2026-03-23 新增 |
+
+## 架构重构 (2026-03-23) ✅
+
+### 重构背景
+服务器架构从共享内存改为文件共享 (multiprocessing.Manager + JSON文件)
+
+### 新架构
+```
+服务器 → data/shared/snapshots.json & alerts.json ← 多个消费者
+```
+
+### 客户端适配
+- 新增 `SharedStorageDataSource` 类替代 `ConsumerDataSource`
+- 通过轮询 `data/shared/` 下的 JSON 文件获取数据
+- 测试通过：能正常读取8只股票的快照数据
+
+### 文档更新
+- `CONSUMER_GUIDE.md` 添加了多消费者架构设计说明
+- `DDYJ_CHANGES_REVERT.md` 记录了改动内容
+
+---
 
 ## TQ接口调试总结
 
