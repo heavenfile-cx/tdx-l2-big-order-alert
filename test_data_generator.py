@@ -7,7 +7,7 @@
     python test_data_generator.py
 
 功能:
-    生成模拟预警信号和快照数据，写入共享文件存储
+    生成模拟预警信号、快照数据和板块数据，写入共享文件存储
 """
 
 import sys
@@ -29,6 +29,16 @@ STOCK_LIST = [
     ("300750.SZ", "宁德时代"),
     ("600519.SH", "贵州茅台"),
 ]
+
+TEST_BLOCKS = {
+    "电力": ["000001.SZ", "600000.SH", "002370.SZ"],
+    "新能源": ["300750.SZ", "002625.SZ"],
+    "银行": ["000001.SZ", "600000.SH", "600036.SH"],
+    "白酒": ["600519.SH"],
+    "房地产": ["000002.SZ"],
+    "策略自选": ["000001.SZ", "000002.SZ", "600000.SH", "600036.SH"],
+    "持仓": ["000001.SZ", "600036.SH"],
+}
 
 
 def generate_test_alert(code: str, name: str) -> AlertSignal:
@@ -84,22 +94,27 @@ def main():
     print("\n[信息] 连接共享存储成功")
     print(f"[信息] 当前预警数量: {len(storage.get_alerts())}")
     print(f"[信息] 当前快照数量: {len(storage.get_snapshots())}")
+    print(f"[信息] 当前板块数量: {len(storage.get_blocks())}")
     
-    print("\n开始生成测试数据...")
+    print("\n[1/3] 生成板块数据...")
+    storage.update_blocks(TEST_BLOCKS)
+    print(f"    板块数据已保存: {len(TEST_BLOCKS)} 个板块")
     
+    print("\n[2/3] 生成预警和快照数据...")
     for i, (code, name) in enumerate(STOCK_LIST):
         alert = generate_test_alert(code, name)
         storage.add_alert(alert)
         
         direction = "买入" if alert.direction == 1 else "卖出"
-        print(f"[{i+1}] {alert.alert_type} {code} {name}")
-        print(f"    方向: {direction}, 价格: {alert.price}, 金额: {alert.amount/10000:.2f}万")
+        print(f"    [{i+1}] {alert.alert_type} {code} {name}")
+        print(f"        方向: {direction}, 价格: {alert.price}, 金额: {alert.amount/10000:.2f}万")
         
         snapshot = generate_test_snapshot(code, name)
         storage.update_snapshot(code, snapshot)
         
-        time.sleep(0.3)
+        time.sleep(0.1)
     
+    print("\n[3/3] 更新服务器状态...")
     storage.update_status({
         "running": True,
         "mode": "test",
@@ -114,8 +129,13 @@ def main():
     print("=" * 60)
     print(f"预警总数: {len(storage.get_alerts())}")
     print(f"快照总数: {len(storage.get_snapshots())}")
+    print(f"板块总数: {len(storage.get_blocks())}")
     print(f"\n共享文件位置: data/shared/")
-    print("消费业务可以开始读取数据了")
+    print("  - alerts.json")
+    print("  - snapshots.json")
+    print("  - blocks.json")
+    print("  - status.json")
+    print("\n消费业务可以开始读取数据了")
 
 
 if __name__ == "__main__":

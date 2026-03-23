@@ -18,6 +18,7 @@ SHARED_DIR = r"c:\Users\Administrator\Documents\trae_projects\L2 DLL\data\shared
 ALERTS_FILE = os.path.join(SHARED_DIR, "alerts.json")
 SNAPSHOTS_FILE = os.path.join(SHARED_DIR, "snapshots.json")
 STATUS_FILE = os.path.join(SHARED_DIR, "status.json")
+BLOCKS_FILE = os.path.join(SHARED_DIR, "blocks.json")
 LOCK_FILE = os.path.join(SHARED_DIR, ".lock")
 
 
@@ -115,12 +116,18 @@ class SharedStorage:
             self._write_json(SNAPSHOTS_FILE, {})
         if not os.path.exists(STATUS_FILE):
             self._write_json(STATUS_FILE, {"running": False})
+        if not os.path.exists(BLOCKS_FILE):
+            self._write_json(BLOCKS_FILE, {})
     
     def _read_json(self, filepath: str) -> Any:
         try:
             with FileLock():
                 with open(filepath, 'r', encoding='utf-8') as f:
                     return json.load(f)
+        except FileNotFoundError:
+            return None
+        except json.JSONDecodeError:
+            return None
         except Exception:
             return None
     
@@ -169,6 +176,26 @@ class SharedStorage:
     
     def get_status(self) -> Dict[str, Any]:
         return self._read_json(STATUS_FILE) or {"running": False}
+    
+    def update_blocks(self, blocks: Dict[str, List[str]]) -> bool:
+        with self._lock:
+            data = {
+                "blocks": blocks,
+                "last_update": time.time()
+            }
+            return self._write_json(BLOCKS_FILE, data)
+    
+    def get_blocks(self) -> Dict[str, List[str]]:
+        data = self._read_json(BLOCKS_FILE) or {}
+        return data.get("blocks", {})
+    
+    def get_block_stocks(self, block_name: str) -> List[str]:
+        blocks = self.get_blocks()
+        return blocks.get(block_name, [])
+    
+    def get_all_block_names(self) -> List[str]:
+        blocks = self.get_blocks()
+        return list(blocks.keys())
     
     def clear_all(self) -> bool:
         self._write_json(ALERTS_FILE, [])

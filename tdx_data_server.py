@@ -261,6 +261,24 @@ class TDXDataServer:
         
         return stocks
 
+    def _load_and_save_blocks(self) -> None:
+        blocks_data = {}
+        block_dir = os.path.join(TDX_DIR, "blocknew")
+        
+        if os.path.exists(block_dir):
+            for filename in os.listdir(block_dir):
+                if filename.endswith('.blk'):
+                    block_name = filename[:-4]
+                    stocks = self._get_block_stocks_from_file(block_name)
+                    if stocks:
+                        blocks_data[block_name] = stocks
+        
+        blocks_data["策略自选"] = self._get_tdx_stocks()
+        
+        if blocks_data:
+            self.shared_storage.update_blocks(blocks_data)
+            logger.info(f"板块数据已保存: {len(blocks_data)} 个板块")
+
     def fetch_snapshot_batch(self) -> None:
         if not self.monitored_stocks:
             return
@@ -474,6 +492,7 @@ class TDXDataServer:
         logger.info("=" * 60)
         
         self.load_config()
+        self._load_and_save_blocks()
         
         if not self.monitored_stocks:
             logger.error("没有监控股票，退出")
