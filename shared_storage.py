@@ -179,15 +179,10 @@ class SharedStorage:
     
     def update_blocks(self, blocks: Dict[str, List[str]]) -> bool:
         with self._lock:
-            data = {
-                "blocks": blocks,
-                "last_update": time.time()
-            }
-            return self._write_json(BLOCKS_FILE, data)
+            return self._write_json(BLOCKS_FILE, blocks)
     
     def get_blocks(self) -> Dict[str, List[str]]:
-        data = self._read_json(BLOCKS_FILE) or {}
-        return data.get("blocks", {})
+        return self._read_json(BLOCKS_FILE) or {}
     
     def get_block_stocks(self, block_name: str) -> List[str]:
         blocks = self.get_blocks()
