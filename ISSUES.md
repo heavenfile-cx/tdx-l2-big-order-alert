@@ -134,6 +134,8 @@
 | 共享协议 | shared_protocol.py | 数据结构定义 |
 | 数据服务器 | tdx_data_server.py | 主服务器程序 |
 | 启动脚本 | run_server.py | 命令行启动工具 |
+| 消费业务接入指南 | CONSUMER_GUIDE.md | 技术文档 |
+| 测试数据生成器 | test_data_generator.py | 生成模拟数据 |
 
 #### 设计决策
 
