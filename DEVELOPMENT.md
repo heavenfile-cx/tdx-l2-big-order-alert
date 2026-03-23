@@ -4,6 +4,7 @@
 
 **项目名称**: L2 DLL 通达信数据服务器重构  
 **创建日期**: 2026-03-23  
+**最后更新**: 2026-03-23  
 **目标**: 将单一监控程序改造为服务器+消费业务的架构，解决tqcenter崩溃问题
 
 ---
@@ -26,23 +27,32 @@
 │                              │                       │
 │                              ▼                       │
 │                    ┌──────────────────┐             │
-│                    │ 大单预警 → 共享内存│             │
+│                    │ 大单预警 → 文件存储│             │
 │                    └──────────────────┘             │
 └─────────────────────────────────────────────────────┘
                                │
                                ▼
                     ┌──────────────────┐
-                    │  共享内存 (Manager) │
-                    │  - alerts[]       │
-                    │  - snapshots{}    │
+                    │  文件共享存储      │
+                    │  data/shared/     │
+                    │  - alerts.json    │
+                    │  - snapshots.json │
+                    │  - status.json    │
                     └──────────────────┘
                                │
                                ▼
                     ┌──────────────────┐
-                    │   DDYJConsumer   │
-                    │   (消费业务)      │
+                    │   消费业务程序    │
+                    │   (独立进程)      │
                     └──────────────────┘
 ```
+
+### 关键变更 (v1.2)
+
+| 版本 | 共享机制 | 进程关系 | 说明 |
+|------|----------|----------|------|
+| v1.0 | multiprocessing.Manager | 必须父子进程 | 无法支持独立消费者 |
+| v1.2 | 文件共享存储 | 任意独立进程 | ✅ 当前方案 |
 
 ---
 
@@ -79,16 +89,17 @@ class TQConnectionPool:
 
 ---
 
-### 2. 共享内存协议 (shared_protocol.py)
+### 2. 文件共享存储 (shared_storage.py)
 
 **状态**: ✅ 已完成  
-**创建日期**: 2026-03-23
+**创建日期**: 2026-03-23  
+**最后更新**: 2026-03-23
 
 **功能点**:
 - AlertSignal 数据结构定义
 - SnapshotData 数据结构定义
-- TickData 数据结构定义
-- 共享内存操作方法
+- 文件读写操作
+- 文件锁机制
 
 **数据结构**:
 
@@ -105,14 +116,31 @@ class AlertSignal:
     direction: int      # 方向: 1=买, 2=卖
 ```
 
-**共享内存结构**:
+**共享文件位置**:
+```
+data/shared/
+├── alerts.json     # 预警信号列表
+├── snapshots.json  # 快照数据
+├── status.json     # 服务器状态
+└── .lock           # 文件锁
+```
+
+**API**:
 ```python
-{
-    "last_update": timestamp,
-    "alerts": [alert_dict1, alert_dict2, ...],
-    "snapshots": {"000001.SZ": {...}, ...},
-    "server_status": {...}
-}
+storage = get_shared_storage()
+
+# 预警信号
+storage.add_alert(alert: AlertSignal) -> bool
+storage.get_alerts() -> List[Dict]
+storage.get_new_alerts(last_index: int) -> List[Dict]
+
+# 快照数据
+storage.update_snapshot(code: str, snapshot: SnapshotData) -> bool
+storage.get_snapshots() -> Dict[str, Dict]
+
+# 服务器状态
+storage.update_status(status: Dict) -> bool
+storage.get_status() -> Dict
 ```
 
 ---
@@ -120,7 +148,8 @@ class AlertSignal:
 ### 3. 数据服务器 (tdx_data_server.py)
 
 **状态**: ✅ 已完成  
-**创建日期**: 2026-03-23
+**创建日期**: 2026-03-23  
+**最后更新**: 2026-03-23
 
 **功能点**:
 - 配置加载 (JSON + TXT)
@@ -131,7 +160,7 @@ class AlertSignal:
 - 大单预警生成
 
 **技术细节**:
-- 使用 `multiprocessing.Manager().dict()` 作为共享内存
+- 使用 `SharedStorage` 作为共享存储
 - 批次大小默认50，可配置
 - 轮询间隔默认0.1秒
 - 交易时段检测 (9:15-15:05)
@@ -142,7 +171,7 @@ class AlertSignal:
 3. 检测成交量变化
 4. 变化时获取逐笔数据
 5. 判断大单并生成预警
-6. 写入共享内存
+6. 写入文件共享存储
 
 ---
 
@@ -167,6 +196,23 @@ python run_server.py --mode all
 
 # 自定义参数
 python run_server.py --connections 5 --batch-size 100
+```
+
+---
+
+### 5. 测试数据生成器 (test_data_generator.py)
+
+**状态**: ✅ 已完成  
+**创建日期**: 2026-03-23
+
+**功能点**:
+- 生成模拟预警信号
+- 生成模拟快照数据
+- 用于非交易时段测试
+
+**使用方法**:
+```bash
+python test_data_generator.py
 ```
 
 ---
@@ -215,3 +261,22 @@ python run_server.py --connections 5 --batch-size 100
 |------|------|----------|
 | 2026-03-23 | v1.0 | 初始架构：连接池、共享协议、数据服务器、启动脚本 |
 | 2026-03-23 | v1.1 | 添加消费业务接入指南、测试数据生成器 |
+| 2026-03-23 | v1.2 | **关键变更**: 改用文件共享存储替代multiprocessing.Manager，支持独立进程访问 |
+
+---
+
+## 消费业务接入
+
+详见: [CONSUMER_GUIDE.md](CONSUMER_GUIDE.md)
+
+**快速示例**:
+```python
+from shared_storage import AlertSignal, get_shared_storage
+
+storage = get_shared_storage()
+alerts = storage.get_alerts()
+
+for alert_data in alerts:
+    signal = AlertSignal.from_dict(alert_data)
+    print(f"[{signal.alert_type}] {signal.code} {signal.stock_name}")
+```
