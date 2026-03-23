@@ -9,12 +9,15 @@
 ## 架构说明
 
 ```
-┌─────────────────┐     共享内存      ┌─────────────────┐
+┌─────────────────┐     文件共享存储    ┌─────────────────┐
 │  TDXDataServer  │ ───────────────▶ │  消费业务程序    │
-│  (数据服务器)    │   alerts[]       │  (您的程序)      │
-│                 │   snapshots{}    │                 │
+│  (数据服务器)    │   data/shared/    │  (您的程序)      │
+│                 │   - alerts.json   │                 │
+│                 │   - snapshots.json│                 │
 └─────────────────┘                  └─────────────────┘
 ```
+
+**关键优势**: 支持独立进程访问，无需父子进程关系
 
 ---
 
@@ -26,24 +29,19 @@
 import sys
 sys.path.insert(0, r"c:\Users\Administrator\Documents\trae_projects\L2 DLL")
 
-from shared_protocol import AlertSignal, SnapshotData, SharedMemoryProtocol
-from tdx_data_server import get_shared_dict
+from shared_storage import AlertSignal, SnapshotData, get_shared_storage
 ```
 
-### 2. 获取共享内存
+### 2. 获取共享存储
 
 ```python
-shared_dict = get_shared_dict()
-
-if shared_dict is None:
-    print("服务器未启动")
-    exit(1)
+storage = get_shared_storage()
 ```
 
 ### 3. 读取预警信号
 
 ```python
-alerts = shared_dict.get("alerts", [])
+alerts = storage.get_alerts()
 for alert_data in alerts:
     signal = AlertSignal.from_dict(alert_data)
     print(f"[{signal.alert_type}] {signal.code} {signal.stock_name}")
@@ -53,7 +51,7 @@ for alert_data in alerts:
 ### 4. 读取快照数据
 
 ```python
-snapshots = shared_dict.get("snapshots", {})
+snapshots = storage.get_snapshots()
 for code, snapshot_data in snapshots.items():
     snapshot = SnapshotData.from_dict(snapshot_data)
     print(f"{code}: {snapshot.last_price}")
@@ -101,6 +99,18 @@ for code, snapshot_data in snapshots.items():
 
 ---
 
+## 共享文件位置
+
+```
+data/shared/
+├── alerts.json     # 预警信号列表
+├── snapshots.json  # 快照数据
+├── status.json     # 服务器状态
+└── .lock           # 文件锁
+```
+
+---
+
 ## 完整示例代码
 
 ### 示例1: 简单消费者
@@ -115,16 +125,12 @@ import time
 
 sys.path.insert(0, r"c:\Users\Administrator\Documents\trae_projects\L2 DLL")
 
-from shared_protocol import AlertSignal
-from tdx_data_server import get_shared_dict
+from shared_storage import AlertSignal, get_shared_storage
 
 
 class SimpleConsumer:
     def __init__(self):
-        self.shared_dict = get_shared_dict()
-        if self.shared_dict is None:
-            raise RuntimeError("服务器未启动，请先运行 python run_server.py")
-        
+        self.storage = get_shared_storage()
         self.last_alert_index = 0
         print("消费者初始化成功")
     
@@ -145,16 +151,13 @@ class SimpleConsumer:
     
     def _process_new_alerts(self):
         """处理新的预警信号"""
-        alerts = self.shared_dict.get("alerts", [])
+        new_alerts = self.storage.get_new_alerts(self.last_alert_index)
         
-        if len(alerts) > self.last_alert_index:
-            new_alerts = alerts[self.last_alert_index:]
-            
-            for alert_data in new_alerts:
-                signal = AlertSignal.from_dict(alert_data)
-                self._handle_alert(signal)
-            
-            self.last_alert_index = len(alerts)
+        for alert_data in new_alerts:
+            signal = AlertSignal.from_dict(alert_data)
+            self._handle_alert(signal)
+        
+        self.last_alert_index += len(new_alerts)
     
     def _handle_alert(self, signal: AlertSignal):
         """处理单个预警信号"""
@@ -189,8 +192,7 @@ import requests
 
 sys.path.insert(0, r"c:\Users\Administrator\Documents\trae_projects\L2 DLL")
 
-from shared_protocol import AlertSignal
-from tdx_data_server import get_shared_dict
+from shared_storage import AlertSignal, get_shared_storage
 
 
 FEISHU_WEBHOOK = "https://open.feishu.cn/open-apis/bot/v2/hook/your_webhook"
@@ -198,23 +200,21 @@ COOLDOWN_SECONDS = 60
 
 
 class DDYJConsumer:
-    def __init__(self, shared_dict):
-        self.shared_dict = shared_dict
+    def __init__(self):
+        self.storage = get_shared_storage()
         self.last_alert_index = 0
         self.cooldown_stocks = {}
         
     def run(self):
         while True:
             try:
-                alerts = self.shared_dict.get("alerts", [])
+                new_alerts = self.storage.get_new_alerts(self.last_alert_index)
                 
-                if len(alerts) > self.last_alert_index:
-                    new_alerts = alerts[self.last_alert_index:]
-                    for alert_data in new_alerts:
-                        signal = AlertSignal.from_dict(alert_data)
-                        self.process_alert(signal)
-                    self.last_alert_index = len(alerts)
+                for alert_data in new_alerts:
+                    signal = AlertSignal.from_dict(alert_data)
+                    self.process_alert(signal)
                 
+                self.last_alert_index += len(new_alerts)
                 time.sleep(0.01)
             except Exception as e:
                 print(f"消费者异常: {e}")
@@ -255,12 +255,7 @@ class DDYJConsumer:
 
 
 if __name__ == "__main__":
-    shared_dict = get_shared_dict()
-    if shared_dict is None:
-        print("服务器未启动")
-        exit(1)
-    
-    consumer = DDYJConsumer(shared_dict)
+    consumer = DDYJConsumer()
     consumer.run()
 ```
 
@@ -268,142 +263,48 @@ if __name__ == "__main__":
 
 ## 测试数据生成
 
-### 方法1: 使用模拟数据模式
+在非交易时段，可以使用测试数据生成器：
 
-服务器支持在非交易时段生成模拟数据：
-
-```python
-# 在 tdx_data_server.py 中设置
-self.data_mode = DataMode.MOCK
-```
-
-### 方法2: 手动写入测试数据
-
-```python
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""测试数据生成器"""
-
-import sys
-import time
-
-sys.path.insert(0, r"c:\Users\Administrator\Documents\trae_projects\L2 DLL")
-
-from shared_protocol import AlertSignal, SnapshotData, SharedMemoryProtocol
-from tdx_data_server import get_shared_dict
-
-
-def generate_test_alert():
-    """生成测试预警信号"""
-    alert = AlertSignal(
-        code="000001.SZ",
-        alert_type="BIG BUY",
-        price=12.50,
-        volume=500000,
-        amount=6250000,
-        timestamp=time.time(),
-        stock_name="平安银行",
-        direction=1,
-        bid_price1=12.49,
-        ask_price1=12.51,
-        last_price=12.50
-    )
-    return alert
-
-
-def generate_test_snapshot():
-    """生成测试快照"""
-    snapshot = SnapshotData(
-        code="000001.SZ",
-        name="平安银行",
-        last_price=12.50,
-        open=12.30,
-        high=12.60,
-        low=12.20,
-        volume=10000000,
-        amount=125000000,
-        bid_price1=12.49,
-        bid_volume1=10000,
-        ask_price1=12.51,
-        ask_volume1=8000,
-        timestamp=time.time(),
-        up_limit=13.53,
-        down_limit=11.07
-    )
-    return snapshot
-
-
-def main():
-    shared_dict = get_shared_dict()
-    
-    if shared_dict is None:
-        print("服务器未启动，请先运行: python run_server.py")
-        return
-    
-    print("写入测试数据...")
-    
-    for i in range(5):
-        alert = generate_test_alert()
-        alert.code = f"00000{i}.SZ"
-        alert.stock_name = f"测试股票{i}"
-        alert.amount = 5000000 + i * 1000000
-        
-        SharedMemoryProtocol.add_alert(shared_dict, alert)
-        print(f"写入预警: {alert.code} {alert.alert_type} {alert.amount}")
-        
-        time.sleep(0.5)
-    
-    snapshot = generate_test_snapshot()
-    SharedMemoryProtocol.update_snapshot(shared_dict, "000001.SZ", snapshot)
-    print("写入快照: 000001.SZ")
-    
-    print("\n测试数据写入完成!")
-    print(f"预警数量: {len(shared_dict.get('alerts', []))}")
-    print(f"快照数量: {len(shared_dict.get('snapshots', {}))}")
-
-
-if __name__ == "__main__":
-    main()
+```bash
+python test_data_generator.py
 ```
 
 ---
 
 ## API 参考
 
-### SharedMemoryProtocol
+### SharedStorage
 
 ```python
-# 添加预警信号
-SharedMemoryProtocol.add_alert(shared_dict, alert: AlertSignal) -> None
+storage = get_shared_storage()
 
-# 更新快照数据
-SharedMemoryProtocol.update_snapshot(shared_dict, code: str, snapshot: SnapshotData) -> None
+# 预警信号
+storage.add_alert(alert: AlertSignal) -> bool
+storage.get_alerts() -> List[Dict]
+storage.get_new_alerts(last_index: int) -> List[Dict]
 
-# 获取新预警
-SharedMemoryProtocol.get_new_alerts(shared_dict, last_index: int) -> List[dict]
+# 快照数据
+storage.update_snapshot(code: str, snapshot: SnapshotData) -> bool
+storage.get_snapshots() -> Dict[str, Dict]
+storage.get_snapshot(code: str) -> Optional[Dict]
 
-# 更新服务器状态
-SharedMemoryProtocol.update_server_status(shared_dict, status: dict) -> None
-```
+# 服务器状态
+storage.update_status(status: Dict) -> bool
+storage.get_status() -> Dict
 
-### get_shared_dict()
-
-```python
-from tdx_data_server import get_shared_dict
-
-shared_dict = get_shared_dict()
-# 返回: multiprocessing.Manager.dict() 或 None
+# 清理
+storage.clear_all() -> bool
 ```
 
 ---
 
 ## 注意事项
 
-1. **服务器必须先启动**: 消费者程序依赖服务器创建的共享内存
+1. **服务器必须先启动**: 消费者程序依赖服务器创建的共享文件
 2. **时间戳处理**: `timestamp` 是 Unix 时间戳，使用 `time.localtime()` 转换
 3. **金额单位**: `amount` 单位是元，显示时建议转换为万元
 4. **冷却机制**: 建议实现冷却机制避免重复推送
-5. **异常处理**: 共享内存读取可能失败，需要异常处理
+5. **异常处理**: 文件读取可能失败，需要异常处理
 
 ---
 
@@ -415,9 +316,6 @@ python run_server.py
 
 # 2. 启动消费者 (另一个终端)
 python your_consumer.py
-
-# 或使用合并模式
-python run_server.py --mode all
 ```
 
 ---
@@ -426,16 +324,16 @@ python run_server.py --mode all
 
 | 问题 | 原因 | 解决方案 |
 |------|------|----------|
-| shared_dict 为 None | 服务器未启动 | 先运行 `python run_server.py` |
-| alerts 为空 | 没有触发预警 | 检查大单阈值配置 |
+| 无法导入模块 | 路径未设置 | 添加 `sys.path.insert(0, ...)` |
+| alerts 为空 | 没有触发预警 | 检查大单阈值配置或使用测试数据 |
 | 快照数据为空 | 非交易时段 | 等待交易时段或使用测试数据 |
-| 数据不更新 | 服务器停止 | 检查服务器日志 |
+| 文件读取失败 | 服务器未启动 | 先运行 `python run_server.py` |
 
 ---
 
 ## 联系支持
 
 如有问题，请查看:
+- 项目说明书: `README.md`
 - 开发文档: `DEVELOPMENT.md`
 - 问题记录: `ISSUES.md`
-- 服务器日志: `tdx_data_server.log`

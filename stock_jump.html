@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <title>股票跳转</title>
+    <style>
+        body { font-family: Arial, sans-serif; padding: 20px; background: #1e1e1e; color: #fff; }
+        .stock-btn {
+            display: inline-block;
+            padding: 10px 20px;
+            margin: 5px;
+            background: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 5px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        .stock-btn:hover { background: #45a049; }
+        h1 { color: #4CAF50; }
+    </style>
+</head>
+<body>
+    <h1>股票跳转</h1>
+    <p>点击股票代码跳转到对应行情</p>
+    <div id="stocks"></div>
+
+    <script>
+        const stocks = [
+            {code: '002370.SZ', name: '002370'},
+            {code: '002625.SZ', name: '002625'},
+        ];
+
+        const container = document.getElementById('stocks');
+        stocks.forEach(stock => {
+            const btn = document.createElement('button');
+            btn.className = 'stock-btn';
+            btn.textContent = `${stock.name} (${stock.code})`;
+            btn.onclick = () => {
+                // 通过 PowerShell 打开通达信并输入股票代码
+                const ps = `
+                    Add-Type -AssemblyName Microsoft.VisualBasic;
+                    Add-Type -AssemblyName System.Windows.Forms;
+                    Start-Process 'D:\\new_tdx64\\TdxW.exe';
+                    Start-Sleep -Seconds 2;
+                    [System.Windows.Forms.SendKeys]::SendWait('${stock.code}');
+                    [System.Windows.Forms.SendKeys]::SendWait('{ENTER}');
+                `;
+                fetch('data:text/plain;charset=utf-8,' + encodeURIComponent(ps))
+                    .then(r => r.blob())
+                    .then(blob => {
+                        const a = document.createElement('a');
+                        a.href = URL.createObjectURL(blob);
+                        a.download = 'jump.bat';
+                        a.click();
+                    });
+            };
+            container.appendChild(btn);
+        });
+    </script>
+</body>
+</html>

@@ -7,7 +7,7 @@
     python test_data_generator.py
 
 功能:
-    生成模拟预警信号和快照数据，写入共享内存
+    生成模拟预警信号和快照数据，写入共享文件存储
 """
 
 import sys
@@ -16,8 +16,7 @@ import random
 
 sys.path.insert(0, r"c:\Users\Administrator\Documents\trae_projects\L2 DLL")
 
-from shared_protocol import AlertSignal, SnapshotData, SharedMemoryProtocol
-from tdx_data_server import get_shared_dict
+from shared_storage import AlertSignal, SnapshotData, get_shared_storage
 
 
 STOCK_LIST = [
@@ -80,38 +79,43 @@ def main():
     print("测试数据生成器")
     print("=" * 60)
     
-    shared_dict = get_shared_dict()
+    storage = get_shared_storage()
     
-    if shared_dict is None:
-        print("\n[错误] 服务器未启动")
-        print("请先运行: python run_server.py")
-        return
-    
-    print("\n[信息] 连接共享内存成功")
-    print(f"[信息] 当前预警数量: {len(shared_dict.get('alerts', []))}")
-    print(f"[信息] 当前快照数量: {len(shared_dict.get('snapshots', {}))}")
+    print("\n[信息] 连接共享存储成功")
+    print(f"[信息] 当前预警数量: {len(storage.get_alerts())}")
+    print(f"[信息] 当前快照数量: {len(storage.get_snapshots())}")
     
     print("\n开始生成测试数据...")
     
     for i, (code, name) in enumerate(STOCK_LIST):
         alert = generate_test_alert(code, name)
-        SharedMemoryProtocol.add_alert(shared_dict, alert)
+        storage.add_alert(alert)
         
         direction = "买入" if alert.direction == 1 else "卖出"
         print(f"[{i+1}] {alert.alert_type} {code} {name}")
         print(f"    方向: {direction}, 价格: {alert.price}, 金额: {alert.amount/10000:.2f}万")
         
         snapshot = generate_test_snapshot(code, name)
-        SharedMemoryProtocol.update_snapshot(shared_dict, code, snapshot)
+        storage.update_snapshot(code, snapshot)
         
         time.sleep(0.3)
+    
+    storage.update_status({
+        "running": True,
+        "mode": "test",
+        "uptime": 0,
+        "stocks_count": len(STOCK_LIST),
+        "total_alerts": len(STOCK_LIST),
+        "total_snapshots": len(STOCK_LIST),
+    })
     
     print("\n" + "=" * 60)
     print("测试数据生成完成!")
     print("=" * 60)
-    print(f"预警总数: {len(shared_dict.get('alerts', []))}")
-    print(f"快照总数: {len(shared_dict.get('snapshots', {}))}")
-    print("\n消费业务可以开始读取数据了")
+    print(f"预警总数: {len(storage.get_alerts())}")
+    print(f"快照总数: {len(storage.get_snapshots())}")
+    print(f"\n共享文件位置: data/shared/")
+    print("消费业务可以开始读取数据了")
 
 
 if __name__ == "__main__":

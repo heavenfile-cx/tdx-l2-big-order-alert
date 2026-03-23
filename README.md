@@ -134,22 +134,26 @@ type tdx_data_server.log
 
 ## 消费业务接入
 
-消费业务程序通过共享内存获取数据：
+消费业务程序通过**文件共享存储**获取数据：
 
 ```python
 import sys
 sys.path.insert(0, r"c:\Users\Administrator\Documents\trae_projects\L2 DLL")
 
-from shared_protocol import AlertSignal
-from tdx_data_server import get_shared_dict
+from shared_storage import AlertSignal, get_shared_storage
 
-shared_dict = get_shared_dict()
-alerts = shared_dict.get("alerts", [])
+storage = get_shared_storage()
+alerts = storage.get_alerts()
 
 for alert_data in alerts:
     signal = AlertSignal.from_dict(alert_data)
     print(f"[{signal.alert_type}] {signal.code} {signal.stock_name}")
 ```
+
+**共享文件位置**: `data/shared/`
+- `alerts.json` - 预警信号列表
+- `snapshots.json` - 快照数据
+- `status.json` - 服务器状态
 
 详细文档: [CONSUMER_GUIDE.md](CONSUMER_GUIDE.md)
 

@@ -45,7 +45,7 @@ if PROJECT_PATH not in sys.path:
     sys.path.insert(0, PROJECT_PATH)
 
 from tq_connection_pool import TQConnectionPool
-from shared_protocol import AlertSignal, SnapshotData, TickData, SharedMemoryProtocol
+from shared_storage import AlertSignal, SnapshotData, SharedStorage, get_shared_storage
 from tdx_data_helper import TDXDataHelper
 
 DATA_DIR = r"c:\Users\Administrator\Documents\trae_projects\L2 DLL\data"
@@ -70,10 +70,7 @@ class TDXDataServer:
         self.conn_pool = TQConnectionPool(max_size=max_connections)
         self.data_helper = TDXDataHelper()
         
-        self.manager = Manager()
-        self.shared_dict = self.manager.dict()
-        SharedMemoryProtocol.create_shared_dict()
-        self.shared_dict.update(SharedMemoryProtocol.create_shared_dict())
+        self.shared_storage = get_shared_storage()
         
         self.all_stocks: List[str] = []
         self.monitored_stocks: List[str] = []
@@ -329,7 +326,7 @@ class TDXDataServer:
             up_limit=float(snapshot.get("up_limit", 0)),
             down_limit=float(snapshot.get("down_limit", 0)),
         )
-        SharedMemoryProtocol.update_snapshot(self.shared_dict, code, snapshot_data)
+        self.shared_storage.update_snapshot(code, snapshot_data)
         
         if code in self.last_volumes and current_vol > self.last_volumes[code]:
             self._check_and_fetch_ticks(conn, code, snapshot)
@@ -430,7 +427,7 @@ class TDXDataServer:
             last_price=snapshot.get("last_price", snapshot.get("now", 0)),
         )
         
-        SharedMemoryProtocol.add_alert(self.shared_dict, alert)
+        self.shared_storage.add_alert(alert)
         self.stats["total_alerts"] += 1
         
         logger.info(f"[ALERT] {alert_type} {code} {alert.stock_name} "
@@ -446,7 +443,7 @@ class TDXDataServer:
             "total_ticks": self.stats["total_ticks"],
             "total_alerts": self.stats["total_alerts"],
         }
-        SharedMemoryProtocol.update_server_status(self.shared_dict, status)
+        self.shared_storage.update_status(status)
 
     def _main_loop(self) -> None:
         logger.info(f"主循环启动, 轮询间隔: {self.poll_interval}秒, 批次大小: {self.batch_size}")
@@ -504,8 +501,8 @@ class TDXDataServer:
         self.conn_pool.close_all()
         logger.info("服务器已停止")
 
-    def get_shared_dict(self):
-        return self.shared_dict
+    def get_shared_storage(self):
+        return self.shared_storage
 
     def get_status(self) -> Dict[str, Any]:
         return {
@@ -525,9 +522,9 @@ def get_server() -> Optional[TDXDataServer]:
     return _server_instance
 
 
-def get_shared_dict():
+def get_shared_storage_instance():
     if _server_instance:
-        return _server_instance.get_shared_dict()
+        return _server_instance.get_shared_storage()
     return None
 
 

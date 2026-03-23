@@ -1,0 +1,12 @@
+{
+  "subscribe_stocks": [],
+  "big_order_threshold_amount": 500000,
+  "big_order_threshold_volume": 10000,
+  "enable_tdx_notification": true,
+  "enable_feishu_notification": true,
+  "log_level": "INFO",
+  "log_file": "ddyj_system.log",
+  "enable_monitoring": true,
+  "metrics_interval": 60,
+  "health_check_interval": 30
+}

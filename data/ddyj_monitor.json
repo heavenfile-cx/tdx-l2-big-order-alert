@@ -1,0 +1,13 @@
+{
+  "buy_threshold": {
+    "amount": 5000000,
+    "volume": 10000
+  },
+  "sell_threshold": {
+    "amount": 5000000,
+    "volume": 10000
+  },
+  "cooldown_minutes": 1,
+  "monitor_mode": "stock_list",
+  "monitor_stocks": ["000001.SZ", "600519.SH", "000858.SZ"]
+}

@@ -1,0 +1,40 @@
+{超短线综合备选池-盘后选股}
+
+ST:=NAMELIKE('ST') OR NAMELIKE('*ST') OR NAMELIKE('SST');
+创业板:=CODELIKE('300') OR CODELIKE('301');
+科创板:=CODELIKE('688');
+涨跌幅限制:=IF(ST,0.048,IF(创业板 OR 科创板,0.198,0.098));
+涨停:=C/REF(C,1)>=1+涨跌幅限制 AND C=H;
+跌停:=C/REF(C,1)<=1-涨跌幅限制 AND C=L;
+T板:=涨停 AND L<C;
+连板天数:=BARSLASTCOUNT(涨停);
+首板:=连板天数=1 AND COUNT(涨停,3)=1;
+二板:=连板天数=2;
+三板:=连板天数=3;
+换手率:=VOL/CAPITAL*100;
+上市天数:=BARSCOUNT(C)>60;
+
+趋势票:=REF(首板,3) AND COUNT(涨停,3)=0 AND EVERY(REF(C,1)/REF(C,2)>=1,3);
+
+双创标的:=创业板 OR 科创板;
+双创二板:=REF(二板,1) OR REF(二板,2) OR REF(二板,3);
+双创换手条件1:=REF(二板,1) AND COUNT(涨停,1)=0 AND REF(换手率,1)>=15;
+双创换手条件2:=REF(二板,2) AND COUNT(涨停,2)=0 AND REF(C,1)/REF(C,2)>=1 AND EVERY(REF(换手率,1)>=15,2);
+双创换手条件3:=REF(二板,3) AND COUNT(涨停,3)=0 AND EVERY(REF(C,1)/REF(C,2)>=1,2) AND EVERY(REF(换手率,1)>=15,3);
+双创弱转强:=双创标的 AND 双创二板 AND (双创换手条件1 OR 双创换手条件2 OR 双创换手条件3);
+
+T板补涨条件1:=REF(涨停,1);
+T板补涨条件2:=NOT(REF(涨停=O,1)) AND 换手率<=20 AND 换手率>=REF(换手率,2)*2;
+补充T板:=上市天数 AND (T板补涨条件1 OR T板补涨条件2);
+
+首板烂板:=REF(首板 AND T板,1) AND REF(换手率,1)>=REF(MA(换手率,5),1)*1.5;
+首板硬板:=REF(首板 AND 涨停=O,1);
+普通首烂:=首板硬板;
+
+爆量涨停分支:=REF(T板,1) AND 换手率>=REF(换手率,2)*3 AND 换手率<=45 AND REF(AMOUNT,1)/100000000<=40;
+缩量反包条件1:=COUNT(涨停,1)=0 AND REF(涨停 AND 换手率<=REF(MA(换手率,5),1)*0.5,1) AND 换手率<REF(换手率,2);
+缩量反包条件2:=COUNT(涨停,2)=0 AND REF(涨停 AND 换手率<=REF(MA(换手率,5),1)*0.5,2) AND 换手率<REF(换手率,3);
+爆量换手:=上市天数 AND (爆量涨停分支 OR 缩量反包条件1 OR 缩量反包条件2);
+
+选股结果:=上市天数 AND (趋势票 OR 双创弱转强 OR 补充T板 OR 首板烂板 OR 普通首烂 OR 爆量换手);
+选股结果;
