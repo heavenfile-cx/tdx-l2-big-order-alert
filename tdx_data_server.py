@@ -177,8 +177,17 @@ class TDXDataServer:
                 for code in codes:
                     if not code or len(code) < 6:
                         continue
-                    stock_code = code[:6]
-                    market = "SH" if stock_code.startswith("6") else "SZ"
+                    code = code.strip()
+                    if len(code) == 7:
+                        market_code = code[0]
+                        stock_code = code[1:7]
+                        if market_code == '1':
+                            market = "SH"
+                        else:
+                            market = "SZ"
+                    else:
+                        stock_code = code[:6]
+                        market = "SH" if stock_code.startswith("6") else "SZ"
                     full_code = f"{stock_code}.{market}"
                     if full_code not in stocks:
                         stocks.append(full_code)
@@ -250,8 +259,17 @@ class TDXDataServer:
             for code in codes:
                 if not code or len(code) < 6:
                     continue
-                stock_code = code[:6]
-                market = "SH" if stock_code.startswith("6") else "SZ"
+                code = code.strip()
+                if len(code) == 7:
+                    market_code = code[0]
+                    stock_code = code[1:7]
+                    if market_code == '1':
+                        market = "SH"
+                    else:
+                        market = "SZ"
+                else:
+                    stock_code = code[:6]
+                    market = "SH" if stock_code.startswith("6") else "SZ"
                 full_code = f"{stock_code}.{market}"
                 if full_code not in stocks:
                     stocks.append(full_code)
@@ -265,6 +283,8 @@ class TDXDataServer:
         blocks_data = {}
         block_dir = os.path.join(TDX_DIR, "blocknew")
         
+        logger.info(f"正在加载板块数据: {block_dir}")
+        
         if os.path.exists(block_dir):
             for filename in os.listdir(block_dir):
                 if filename.endswith('.blk'):
@@ -272,12 +292,19 @@ class TDXDataServer:
                     stocks = self._get_block_stocks_from_file(block_name)
                     if stocks:
                         blocks_data[block_name] = stocks
+                        logger.debug(f"板块 [{block_name}]: {len(stocks)} 只")
+        else:
+            logger.warning(f"板块目录不存在: {block_dir}")
         
-        blocks_data["策略自选"] = self._get_tdx_stocks()
+        zxg_stocks = self._get_tdx_stocks()
+        if zxg_stocks:
+            blocks_data["策略自选"] = zxg_stocks
         
         if blocks_data:
             self.shared_storage.update_blocks(blocks_data)
             logger.info(f"板块数据已保存: {len(blocks_data)} 个板块")
+        else:
+            logger.warning("没有加载到任何板块数据")
 
     def fetch_snapshot_batch(self) -> None:
         if not self.monitored_stocks:
