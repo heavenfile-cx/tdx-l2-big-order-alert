@@ -149,6 +149,7 @@ class SharedMemoryBuffer:
     ENTRY_SIZE_PER_BUFFER = 4 + BUFFER_DATA_SIZE
     BUFFER_INDEX_SIZE = 4
     BUFFER_INDEX_COUNT = 512
+    LOCK_SIZE = 64
 
     def __init__(self, name: str = "tdx_l2_shared_mem", create: bool = False):
         self.name = name
@@ -161,6 +162,18 @@ class SharedMemoryBuffer:
         self.ticks_region_offset = self.HEADER_SIZE + self.stocks_region_size
         self._init_shm(create)
         self._local_cache = {}
+        self._cache_lock = threading.Lock()
+        self._is_writer = create
+        if create:
+            self._write_lock_file = os.path.join(os.path.expanduser("~"), f"{self.name}_write.lock")
+            self._write_lock_fd = os.open(self._write_lock_file, os.O_RDWR | os.O_CREAT, 0o666)
+            os.lockf(self._write_lock_fd, os.F_TLOCK, 1)
+            logger.info(f"获取写锁: {self._write_lock_file}")
+        else:
+            self._write_lock_fd = None
+            self._write_lock_file = os.path.join(os.path.expanduser("~"), f"{self.name}_write.lock")
+            if os.path.exists(self._write_lock_file):
+                self._write_lock_fd = os.open(self._write_lock_file, os.O_RDWR, 0o666)
 
     def _init_shm(self, create: bool = False):
         try:
@@ -217,6 +230,9 @@ class SharedMemoryBuffer:
         return new_buffer
 
     def write_quote(self, quote: StockQuote) -> bool:
+        if not self._is_writer:
+            logger.warning("非写入进程，无法写入共享内存")
+            return False
         try:
             code = quote.code
             inactive_buffer = self._switch_buffer(code)
@@ -226,11 +242,21 @@ class SharedMemoryBuffer:
             data_bytes = data.encode('utf-8')
 
             self.shm.seek(write_offset)
+            padding = self.BUFFER_DATA_SIZE - len(data_bytes)
             self.shm.write(struct.pack('I', len(data_bytes)))
-            self.shm.write(data_bytes.ljust(self.BUFFER_DATA_SIZE, b'\0'))
+            self.shm.write(data_bytes)
+            self.shm.write(b'\x00' * padding)
 
-            if code in self._local_cache:
-                del self._local_cache[code]
+            self.shm.seek(write_offset)
+            check_len_bytes = self.shm.read(4)
+            if len(check_len_bytes) >= 4:
+                check_len = struct.unpack('I', check_len_bytes)[0]
+                if check_len == len(data_bytes):
+                    self._set_active_buffer(code, inactive_buffer)
+
+            with self._cache_lock:
+                if code in self._local_cache:
+                    del self._local_cache[code]
 
             return True
         except Exception as e:
@@ -238,6 +264,8 @@ class SharedMemoryBuffer:
             return False
 
     def read_quote(self, code: str) -> Optional[StockQuote]:
+        with self._cache_lock:
+            cached = self._local_cache.get(code)
         try:
             active_buffer = self._get_active_buffer(code)
             read_offset = self._get_buffer_offset(code, active_buffer)
@@ -245,21 +273,22 @@ class SharedMemoryBuffer:
             self.shm.seek(read_offset)
             len_bytes = self.shm.read(4)
             if len(len_bytes) < 4:
-                return self._local_cache.get(code)
+                return cached
 
             data_len = struct.unpack('I', len_bytes)[0]
             if data_len == 0 or data_len > self.BUFFER_DATA_SIZE:
-                return self._local_cache.get(code)
+                return cached
 
             data_bytes = self.shm.read(data_len)
             data = data_bytes.decode('utf-8').rstrip('\0')
             d = json.loads(data)
             result = StockQuote.from_dict(d)
-            self._local_cache[code] = result
+            with self._cache_lock:
+                self._local_cache[code] = result
             return result
         except Exception as e:
             logger.debug(f"读取行情失败 {code}: {e}")
-            return self._local_cache.get(code)
+            return cached
 
     def write_ticks(self, code: str, ticks: List[TickData]) -> bool:
         try:
@@ -299,6 +328,17 @@ class SharedMemoryBuffer:
         if self.shm:
             self.shm.close()
             self.shm = None
+        if self._is_writer and self._write_lock_fd is not None:
+            try:
+                os.close(self._write_lock_fd)
+                os.unlink(self._write_lock_file)
+            except:
+                pass
+        if os.path.exists(self._write_lock_file):
+            try:
+                os.unlink(self._write_lock_file)
+            except:
+                pass
 
 
 class BlockLoader:
@@ -676,6 +716,10 @@ class ConsumerAPI:
     def __init__(self, shm_buffer: SharedMemoryBuffer, block_loader: Optional[Any] = None):
         self.shm = shm_buffer
         self.block_loader = block_loader
+        self._last_versions = {}
+        self._last_check_time = 0
+        self._health_status = "unknown"
+        self._consecutive_stale = 0
 
     @classmethod
     def get_instance(cls, shm_buffer: Optional[SharedMemoryBuffer] = None, block_loader: Optional[Any] = None) -> "ConsumerAPI":
@@ -705,6 +749,52 @@ class ConsumerAPI:
             "timestamp": int(time.time()),
             "mode": DataMode.REAL.value if is_trading_time() else DataMode.MOCK.value,
             "trading_time": is_trading_time(),
+        }
+
+    def check_data_freshness(self, codes: List[str], max_stale_seconds: int = 10) -> Dict[str, Any]:
+        now = time.time()
+        if now - self._last_check_time < 1.0:
+            return {
+                "status": self._health_status,
+                "stale_count": self._consecutive_stale,
+                "last_check": self._last_check_time,
+            }
+
+        self._last_check_time = now
+        fresh_count = 0
+        stale_count = 0
+        updated_codes = []
+
+        for code in codes:
+            quote = self.shm.read_quote(code)
+            if not quote:
+                stale_count += 1
+                continue
+
+            current_version = quote.version
+            last_version = self._last_versions.get(code, 0)
+
+            if current_version > last_version:
+                fresh_count += 1
+                updated_codes.append(code)
+
+            self._last_versions[code] = current_version
+
+        if fresh_count > 0:
+            self._consecutive_stale = 0
+            self._health_status = "healthy"
+        else:
+            self._consecutive_stale += 1
+            if self._consecutive_stale >= 3:
+                self._health_status = "stale"
+
+        return {
+            "status": self._health_status,
+            "fresh_count": fresh_count,
+            "stale_count": stale_count,
+            "updated_codes": updated_codes,
+            "consecutive_stale": self._consecutive_stale,
+            "last_check": now,
         }
 
     def get_stock_blocks(self, code: str) -> List[str]:
