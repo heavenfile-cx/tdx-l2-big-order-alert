@@ -1,9 +1,8 @@
 {
   "running": true,
-  "mode": "test",
-  "uptime": 0,
-  "stocks_count": 8,
-  "total_alerts": 8,
-  "total_snapshots": 8,
-  "last_update": 1774277850.898913
+  "mode": "mock",
+  "uptime": 4771,
+  "stocks_count": 120,
+  "total_snapshots": 194500,
+  "total_alerts": 0
 }

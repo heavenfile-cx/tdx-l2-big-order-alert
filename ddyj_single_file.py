@@ -131,12 +131,18 @@ class DataFilter:
         if not self.is_valid_stock(code):
             return None
 
-        price = float(data.get("price", 0))
+        price = data.get("price")
+        if price is None:
+            self.logger.debug(f"过滤空价格: {code}")
+            return None
+        price = float(price)
+
         if not self.is_valid_price(price):
             self.logger.debug(f"过滤无效价格: {code}, price={price}")
             return None
 
-        volume = int(data.get("volume", 0))
+        volume = data.get("volume")
+        volume = int(volume) if volume is not None else 0
         if not self.is_valid_volume(volume):
             self.logger.debug(f"过滤无效成交量: {code}, volume={volume}")
             return None
@@ -754,7 +760,7 @@ class ConfigHotReload:
 
 # ==================== 内存共享客户端 ====================
 class ConsumerDataSource:
-    """ConsumerAPI 数据源"""
+    """ConsumerAPI 数据源（伪L2逐笔版）"""
 
     def __init__(self):
         self.api = None
@@ -764,8 +770,9 @@ class ConsumerDataSource:
         self.running = False
         self.stock_blocks = {}
         self._subscribe_stocks = set()
+        self._last_snapshots = {}
         self.logger = logging.getLogger(__name__ + ".ConsumerDataSource")
-        self.logger.info("初始化ConsumerAPI数据源")
+        self.logger.info("初始化ConsumerAPI数据源（伪L2逐笔）")
 
     def set_subscribe_stocks(self, stocks: set):
         """设置订阅股票列表"""
@@ -852,25 +859,40 @@ class ConsumerDataSource:
                 for code, quote in quotes.items():
                     if quote:
                         self._update_stock_blocks(code, quote.get('blocks', []))
-                        data_packet = {
-                            "type": "stock_realtime",
-                            "data": {
-                                "code": quote.get("code"),
-                                "name": quote.get("name"),
-                                "price": quote.get("last_price"),
-                                "open": quote.get("open"),
-                                "high": quote.get("high"),
-                                "low": quote.get("low"),
-                                "pre_close": quote.get("close"),
-                                "volume": quote.get("volume"),
-                                "amount": quote.get("amount"),
-                                "direction": 1,
-                                "time": quote.get("timestamp"),
-                                "blocks": quote.get("blocks", [])
-                            }
+
+                        last_snap = self._last_snapshots.get(code)
+                        current_amount = quote.get("amount", 0) or 0
+                        current_volume = quote.get("volume", 0) or 0
+                        current_time = quote.get("timestamp") or time.time()
+
+                        if last_snap:
+                            amount_delta = current_amount - last_snap.get("amount", 0)
+                            volume_delta = current_volume - last_snap.get("volume", 0)
+
+                            if amount_delta >= 5000000 or volume_delta >= 10000:
+                                tick_data = {
+                                    "type": "tick_delta",
+                                    "data": {
+                                        "code": quote.get("code"),
+                                        "name": quote.get("name"),
+                                        "price": quote.get("last_price"),
+                                        "amount_delta": amount_delta,
+                                        "volume_delta": volume_delta,
+                                        "amount": current_amount,
+                                        "volume": current_volume,
+                                        "direction": 1,
+                                        "time": current_time,
+                                        "blocks": quote.get("blocks", [])
+                                    }
+                                }
+                                callback = self.callbacks["stock_realtime"]
+                                callback(tick_data)
+
+                        self._last_snapshots[code] = {
+                            "amount": current_amount,
+                            "volume": current_volume,
+                            "time": current_time
                         }
-                        callback = self.callbacks["stock_realtime"]
-                        callback(data_packet)
 
         except Exception as e:
             self.logger.error(f"读取数据处理错误: {e}")
@@ -1013,30 +1035,45 @@ class SharedStorageDataSource:
                 return
 
             snapshots = self.storage.get_snapshots()
+            is_first_run = not self._last_snapshots
+
             for code in self._subscribe_stocks:
                 if code in snapshots:
                     snap = snapshots[code]
-                    if self._is_updated(code, snap):
-                        data_packet = {
-                            "type": "stock_realtime",
-                            "data": {
-                                "code": snap.get("code"),
-                                "name": snap.get("name"),
-                                "price": snap.get("last_price"),
-                                "open": snap.get("open"),
-                                "high": snap.get("high"),
-                                "low": snap.get("low"),
-                                "pre_close": snap.get("close"),
-                                "volume": snap.get("volume"),
-                                "amount": snap.get("amount"),
-                                "direction": 1,
-                                "time": snap.get("timestamp"),
-                                "blocks": []
-                            }
+                    if is_first_run or self._is_updated(code, snap):
+                        last_snap = self._last_snapshots.get(code)
+                        current_amount = snap.get("amount", 0) or 0
+                        current_volume = snap.get("volume", 0) or 0
+                        current_time = snap.get("timestamp") or time.time()
+
+                        if last_snap:
+                            amount_delta = current_amount - last_snap.get("amount", 0)
+                            volume_delta = current_volume - last_snap.get("volume", 0)
+
+                            if amount_delta >= 5000000 or volume_delta >= 10000:
+                                tick_data = {
+                                    "type": "tick_delta",
+                                    "data": {
+                                        "code": snap.get("code"),
+                                        "name": snap.get("name"),
+                                        "price": snap.get("last_price"),
+                                        "amount_delta": amount_delta,
+                                        "volume_delta": volume_delta,
+                                        "amount": current_amount,
+                                        "volume": current_volume,
+                                        "direction": 1,
+                                        "time": current_time,
+                                        "blocks": []
+                                    }
+                                }
+                                callback = self.callbacks["stock_realtime"]
+                                callback(tick_data)
+
+                        self._last_snapshots[code] = {
+                            "amount": current_amount,
+                            "volume": current_volume,
+                            "time": current_time
                         }
-                        callback = self.callbacks["stock_realtime"]
-                        callback(data_packet)
-                        self._last_snapshots[code] = snap
 
         except Exception as e:
             self.logger.error(f"读取数据处理错误: {e}")
@@ -1392,7 +1429,7 @@ class AlertEngine:
     """预警引擎"""
 
     def __init__(self):
-        self.big_order_amount_threshold = 500000
+        self.big_order_amount_threshold = 5000000
         self.big_order_volume_threshold = 10000
         self.cooldown_seconds = 300
         self.notification_service = None
@@ -1462,9 +1499,35 @@ class AlertEngine:
                 self.logger.info("开盘忽略期结束，恢复正常预警")
                 self.open_ignore_start = None
 
+        today_date = now.date()
+        current_minute = now.replace(second=0, microsecond=0)
+
         for code, snapshot in market_data.items():
             if self._is_in_cooldown(code):
                 continue
+
+            if snapshot.timestamp:
+                data_time = snapshot.timestamp
+                if isinstance(data_time, datetime):
+                    data_datetime = data_time
+                elif isinstance(data_time, (int, float)):
+                    data_datetime = datetime.fromtimestamp(data_time)
+                else:
+                    data_datetime = None
+
+                if data_datetime is None:
+                    self.logger.warning(f"股票 {code} 数据时间解析失败，跳过")
+                    continue
+
+                if data_datetime.date() != today_date:
+                    self.logger.debug(f"股票 {code} 数据不是今日 ({data_datetime.date()} vs {today_date})，跳过")
+                    continue
+
+                data_minute = data_datetime.replace(second=0, microsecond=0)
+                time_diff = (current_minute - data_minute).total_seconds()
+                if time_diff > 60:
+                    self.logger.debug(f"股票 {code} 数据超过1分钟 ({int(time_diff)}秒)，跳过")
+                    continue
 
             if snapshot.amount >= self.big_order_amount_threshold:
                 alert = self._create_big_order_alert(snapshot)
@@ -1594,7 +1657,7 @@ class DDYJSystem:
         return {
             "subscribe_stocks": [],
             "monitored_blocks": ["GN880609", "GN880958"],
-            "big_order_threshold_amount": 500000,
+            "big_order_threshold_amount": 5000000,
             "big_order_threshold_volume": 10000,
             "enable_tdx_notification": True,
             "enable_feishu_notification": True,
@@ -1695,16 +1758,21 @@ class DDYJSystem:
         self.logger.info("开始初始化系统组件...")
 
         try:
-            # 0. 初始化ConsumerAPI共享内存连接
+            # 0. 初始化ConsumerAPI共享内存连接（只读共享内存，不读JSON）
             self.logger.info("初始化ConsumerAPI共享内存...")
-            init_consumer_only("tdx_l2_shared_mem")
+            try:
+                init_consumer_only("tdx_l2_shared_mem")
+            except Exception as e:
+                self.logger.error(f"共享内存连接失败: {e}")
+                self.logger.error("L2监控必须使用共享内存，请确保服务器端已启动")
+                return False
 
-            # 1. 创建SharedStorage数据源
-            self.logger.info("连接SharedStorage数据源...")
-            self.data_source = SharedStorageDataSource()
+            # 1. 创建ConsumerAPI数据源
+            self.logger.info("连接ConsumerAPI数据源（共享内存）...")
+            self.data_source = ConsumerDataSource()
 
             if not self.data_source.connect():
-                self.logger.error("连接数据服务器失败")
+                self.logger.error("连接共享内存失败")
                 return False
 
             # 2. 创建通知服务
@@ -1726,7 +1794,7 @@ class DDYJSystem:
 
             # 配置预警引擎阈值
             self.alert_engine.set_thresholds(
-                big_order_amount=self.config.get("big_order_threshold_amount", 500000),
+                big_order_amount=self.config.get("big_order_threshold_amount", 5000000),
                 big_order_volume=self.config.get("big_order_threshold_volume", 10000)
             )
 
@@ -1751,7 +1819,7 @@ class DDYJSystem:
             self.logger.info("注册数据回调...")
             self.data_source.register_callback("stock_realtime", self._handle_stock_data)
 
-            self.logger.info(f"✅ 系统初始化完成，监控股票: {len(self.subscribe_stocks)} 只")
+            self.logger.info(f"[OK] 系统初始化完成，监控股票: {len(self.subscribe_stocks)} 只")
             return True
             
         except Exception as e:
@@ -1785,17 +1853,25 @@ class DDYJSystem:
                 except (ValueError, TypeError):
                     direction = Direction.BUY
 
+            price_val = data.get("price")
+            volume_val = data.get("volume")
+            amount_val = data.get("amount")
+            open_val = data.get("open", price_val)
+            high_val = data.get("high", price_val)
+            low_val = data.get("low", price_val)
+            pre_close_val = data.get("pre_close", price_val)
+
             processed_data = {
                 "code": stock_code,
                 "name": data.get("name", ""),
-                "price": float(data.get("price", 0)),
-                "volume": int(data.get("volume", 0)),
-                "amount": float(data.get("amount", 0)),
+                "price": float(price_val) if price_val is not None else 0.0,
+                "volume": int(volume_val) if volume_val is not None else 0,
+                "amount": float(amount_val) if amount_val is not None else 0.0,
                 "time": data.get("time", datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
-                "open": float(data.get("open", data.get("price", 0))),
-                "high": float(data.get("high", data.get("price", 0))),
-                "low": float(data.get("low", data.get("price", 0))),
-                "pre_close": float(data.get("pre_close", data.get("price", 0))),
+                "open": float(open_val) if open_val is not None else 0.0,
+                "high": float(high_val) if high_val is not None else 0.0,
+                "low": float(low_val) if low_val is not None else 0.0,
+                "pre_close": float(pre_close_val) if pre_close_val is not None else 0.0,
                 "direction": direction,
                 "blocks": blocks
             }
@@ -1804,8 +1880,9 @@ class DDYJSystem:
 
             if self.alert_engine and self._main_loop:
                 try:
+                    data_copy = processed_data.copy()
                     self._main_loop.call_soon_threadsafe(
-                        lambda: self._main_loop.create_task(self._send_to_alert_engine(processed_data))
+                        lambda pd=data_copy: self._main_loop.create_task(self._send_to_alert_engine(pd))
                     )
                 except Exception:
                     pass
@@ -1813,7 +1890,11 @@ class DDYJSystem:
             self.stats["data_processed"] += 1
 
         except Exception as e:
+            import traceback
             self.logger.error(f"处理股票数据失败: {e}")
+            self.logger.error(f"  股票代码: {stock_code if 'stock_code' in dir() else 'unknown'}")
+            self.logger.error(f"  数据: {data if 'data' in dir() else 'unknown'}")
+            self.logger.error(f"  traceback: {traceback.format_exc()}")
             self.stats["errors"] += 1
     
     async def _send_to_alert_engine(self, data: Dict[str, Any]):
@@ -1821,19 +1902,40 @@ class DDYJSystem:
         start_time = time.time()
         try:
             if self.alert_engine:
-                snapshot = MarketSnapshot(
-                    code=data['code'],
-                    name=data['name'],
-                    price=data['price'],
-                    volume=data['volume'],
-                    amount=data['amount'],
-                    open=data.get('open', data['price']),
-                    high=data.get('high', data['price']),
-                    low=data.get('low', data['price']),
-                    pre_close=data.get('pre_close', data['price']),
-                    timestamp=datetime.now(),
-                    direction=data.get('direction')
-                )
+                direction_val = data.get('direction')
+                if direction_val is None:
+                    direction_val = Direction.BUY
+
+                data_type = data.get('type', '')
+                if data_type == 'tick_delta':
+                    amount_delta = data.get('amount_delta', 0)
+                    snapshot = MarketSnapshot(
+                        code=data.get('code', ''),
+                        name=data.get('name', ''),
+                        price=data.get('price') or 0.0,
+                        volume=data.get('volume_delta') or 0,
+                        amount=amount_delta,
+                        open=data.get('price') or 0.0,
+                        high=data.get('price') or 0.0,
+                        low=data.get('price') or 0.0,
+                        pre_close=data.get('price') or 0.0,
+                        timestamp=datetime.now(),
+                        direction=direction_val
+                    )
+                else:
+                    snapshot = MarketSnapshot(
+                        code=data.get('code', ''),
+                        name=data.get('name', ''),
+                        price=data.get('price') or 0.0,
+                        volume=data.get('volume') or 0,
+                        amount=data.get('amount') or 0.0,
+                        open=data.get('open') or data.get('price') or 0.0,
+                        high=data.get('high') or data.get('price') or 0.0,
+                        low=data.get('low') or data.get('price') or 0.0,
+                        pre_close=data.get('pre_close') or data.get('price') or 0.0,
+                        timestamp=datetime.now(),
+                        direction=direction_val
+                    )
 
                 market_data = {data['code']: snapshot}
 
@@ -1885,7 +1987,7 @@ class DDYJSystem:
             self.logger.info("启动通知服务...")
             await self.notification_service.start()
 
-            self.logger.info("✅ 大单预警系统已启动")
+            self.logger.info("[OK] 大单预警系统已启动")
             self.logger.info(f"订阅股票数量: {len(self.subscribe_stocks)}")
             self.logger.info(f"监控板块数量: {len(self.monitored_blocks)}")
             self.logger.info(f"大单阈值: {self.alert_engine.big_order_amount_threshold:,}元")
@@ -2151,7 +2253,7 @@ class DDYJSystem:
             self.logger.info(f"  发送通知: {stats['notifications_sent']}")
             self.logger.info(f"  错误次数: {stats['errors']}")
             
-            self.logger.info("✅ 系统已安全关闭")
+            self.logger.info("[OK] 系统已安全关闭")
             
         except Exception as e:
             self.logger.error(f"关闭系统时出错: {e}")
@@ -2179,7 +2281,9 @@ async def main():
             logging.error("系统运行失败")
             sys.exit(1)
     except Exception as e:
+        import traceback
         logging.error(f"系统运行失败: {e}")
+        logging.error(f"详细错误: {traceback.format_exc()}")
         await system.shutdown()
         sys.exit(1)
 

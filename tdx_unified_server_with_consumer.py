@@ -92,6 +92,7 @@ class StockQuote:
     timestamp: str = ""
     source: str = "unknown"
     blocks: List[str] = field(default_factory=list)
+    version: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -111,6 +112,7 @@ class StockQuote:
             "timestamp": self.timestamp,
             "source": self.source,
             "blocks": self.blocks,
+            "version": self.version,
         }
 
     @classmethod
@@ -451,11 +453,25 @@ class TQDataFetcher:
     def _connect(self):
         try:
             from tqcenter import tq as tq_module
-            result = tq_module.initialize(__file__)
+            init_files = [
+                r"D:\new_tdx64\PYPlugins\user\ddyj_monitor_l2_full.py",
+                r"D:\new_tdx64\PYPlugins\user\ddyj_monitor_l2_launcher.py",
+                r"D:\new_tdx64\PYPlugins\user\ddyj_monitor.py",
+            ]
+            tdx_init_path = None
+            for f in init_files:
+                if os.path.exists(f):
+                    tdx_init_path = f
+                    break
+            if not tdx_init_path:
+                logger.error("没有找到有效的TQ初始化文件")
+                self.connected = False
+                return
+            result = tq_module.initialize(tdx_init_path)
             if result is None or result >= 0:
                 self.tq = tq_module
                 self.connected = True
-                logger.info("TQ连接成功 (tqcenter)")
+                logger.info(f"TQ连接成功 (tqcenter), 使用: {tdx_init_path}")
             else:
                 self.connected = False
                 logger.warning(f"tqcenter初始化返回错误: {result}")
@@ -813,55 +829,42 @@ class TDXUnifiedServer:
                 logger.info("非交易时段，不自动切换到MOCK，等待用户确认")
 
     def _collection_loop(self):
-        logger.info(f"数据采集线程启动, 间隔: {self.poll_interval}秒, 模式: 多线程并行")
+        logger.info(f"数据采集线程启动, 模式: 单线程顺序扫描")
 
-        def fetch_single_stock(code: str):
-            try:
-                blocks = self.block_loader.get_stock_blocks(code)
-
-                if self.data_mode == DataMode.REAL and self.tq_fetcher:
-                    quote = self.tq_fetcher.fetch_quote(code)
-                    if quote:
-                        quote.blocks = blocks
-                        self.shm_buffer.write_quote(quote)
-                        ticks = self.tq_fetcher.fetch_ticks(code, quote)
-                        if ticks:
-                            self.shm_buffer.write_ticks(code, ticks)
-                        with self._counter_lock:
-                            self._update_counter += 1
-                    else:
-                        pass
-                else:
-                    quote = self.mock_generator.generate_quote(code)
-                    quote.blocks = blocks
-                    self.shm_buffer.write_quote(quote)
-                    ticks = self.mock_generator.generate_ticks(code, quote)
-                    if ticks:
-                        self.shm_buffer.write_ticks(code, ticks)
-                    with self._counter_lock:
-                        self._update_counter += 1
-            except Exception as e:
-                logger.error(f"采集失败 {code}: {e}")
+        last_volumes = {}
 
         while not self.stop_event.is_set():
             try:
-                self._check_and_switch_mode()
+                if self.data_mode == DataMode.REAL and self.tq_fetcher and self.tq_fetcher.connected:
+                    for code in self.monitor_stocks:
+                        if self.stop_event.is_set():
+                            break
+                        try:
+                            snapshot = self.tq_fetcher.tq.get_market_snapshot(code)
+                            if not snapshot or snapshot.get('last_price', 0) <= 0:
+                                continue
 
-                threads = []
-                for code in self.monitor_stocks:
-                    if self.stop_event.is_set():
-                        break
-                    t = threading.Thread(target=fetch_single_stock, args=(code,), name=f"Fetch-{code}")
-                    threads.append(t)
-                    t.start()
+                            blocks = self.block_loader.get_stock_blocks(code)
+                            current_vol = snapshot.get('volume', 0)
+                            last_vol = last_volumes.get(code, 0)
 
-                for t in threads:
-                    t.join(timeout=5)
+                            if current_vol > last_vol:
+                                ticks = self.tq_fetcher.fetch_ticks(code, snapshot)
+                                if ticks:
+                                    self.shm_buffer.write_ticks(code, ticks)
+                                last_volumes[code] = current_vol
+
+                            with self._counter_lock:
+                                self._update_counter += 1
+
+                        except Exception as e:
+                            logger.debug(f"采集 {code} 失败: {e}")
+
+                time.sleep(0.01)
 
             except Exception as e:
                 logger.error(f"数据采集异常: {e}")
-
-            self.stop_event.wait(self.poll_interval)
+                time.sleep(1)
 
         logger.info("数据采集线程停止")
 

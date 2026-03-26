@@ -1,0 +1,574 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+# 通达信数据服务器启动器
+
+import os
+import sys
+import psutil
+
+os.chdir(r"D:\new_tdx64\PYPlugins\user")
+sys.path.insert(0, r"D:\new_tdx64\PYPlugins")
+sys.path.insert(0, r"D:\new_tdx64\PYPlugins\user")
+sys.path.insert(0, r"D:\new_tdx64\PYPlugins\sys")
+
+PROJECT_PATH = r"c:\Users\Administrator\Documents\trae_projects\L2 DLL"
+sys.path.insert(0, PROJECT_PATH)
+
+import singleton
+if not singleton.check_single_instance():
+    print("已有服务器实例在运行，退出...")
+    sys.exit(0)
+
+from tqcenter import tq
+import json
+import time
+import signal
+import logging
+import threading
+from datetime import datetime, time as dt_time, timedelta
+from tdx_unified_server_with_consumer import SharedMemoryBuffer, TickData, StockQuote
+
+logging.basicConfig(
+    level=logging.DEBUG,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler(r"D:\new_tdx64\PYPlugins\user\tdx_server_consumer.log", encoding="utf-8"),
+        logging.StreamHandler()
+    ]
+)
+logger = logging.getLogger("TDXServer")
+
+DATA_DIR = r"c:\Users\Administrator\Documents\trae_projects\L2 DLL\data\shared"
+TICKS_DIR = os.path.join(DATA_DIR, "ticks")
+TDX_DIR = r"D:\new_tdx64\T0002"
+CONFIG_TXT = r"D:\new_tdx64\PYPlugins\user\ddyj_config.txt"
+
+TRADING_START = dt_time(9, 15)
+TRADING_END = dt_time(15, 5)
+
+BUY_THRESHOLD = 5000000
+SELL_THRESHOLD = 5000000
+POLL_INTERVAL = 0.1
+BATCH_SIZE = 100
+TICKS_MAX_COUNT = 100
+
+
+def is_trading_time() -> bool:
+    now = datetime.now()
+    if now.weekday() >= 5:
+        return False
+    current_time = now.time()
+    return TRADING_START <= current_time <= TRADING_END
+
+
+class TDXDataServer:
+    def __init__(self):
+        self.running = False
+        self.stop_event = threading.Event()
+        self.monitored_stocks = []
+        self.snapshot_cache = {}
+        self.prev_volume = {}
+        self.current_batch_idx = 0
+        self._snapshot_versions = {}
+        self.stats = {
+            "start_time": time.time(),
+            "total_snapshots": 0,
+            "total_ticks": 0,
+            "total_alerts": 0,
+        }
+        self.tq = None
+        self.shm_buffer = None
+        
+    def _init_tq(self) -> bool:
+        try:
+            tq._initialized = False
+            tq.run_id = -1
+            init_path = r"D:\new_tdx64\PYPlugins\user\ddyj_monitor_l2_full.py"
+            if not os.path.exists(init_path):
+                init_path = r"D:\new_tdx64\PYPlugins\user\ddyj_monitor_l2_launcher.py"
+            if not os.path.exists(init_path):
+                init_path = r"D:\new_tdx64\PYPlugins\user\ddyj_monitor.py"
+            if not os.path.exists(init_path):
+                logger.error(f"没有找到有效的TQ初始化文件")
+                return False
+            logger.info(f"使用初始化文件: {init_path}")
+            result = tq.initialize(init_path)
+            if tq.run_id >= 0:
+                self.tq = tq
+                logger.info(f"TQ初始化成功, run_id: {tq.run_id}")
+                
+                self.shm_buffer = SharedMemoryBuffer(name="tdx_l2_shared_mem", create=True)
+                logger.info("共享内存初始化成功")
+                return True
+            else:
+                logger.warning(f"TQ初始化返回ID小于0，检查是否已有策略运行...")
+                if self._check_existing_tq_working():
+                    logger.info("检测到TQ数据正在更新，复用现有TQ连接")
+                    self.tq = tq
+                    self.shm_buffer = SharedMemoryBuffer(name="tdx_l2_shared_mem", create=False)
+                    logger.info("共享内存连接成功（复用模式）")
+                    return True
+                else:
+                    logger.error(f"TQ初始化失败, run_id: {tq.run_id}")
+                    return False
+        except Exception as e:
+            logger.error(f"TQ初始化异常: {e}")
+            if self._check_existing_tq_working():
+                logger.info("检测到TQ数据正在更新，复用现有TQ连接")
+                self.tq = tq
+                self.shm_buffer = SharedMemoryBuffer(name="tdx_l2_shared_mem", create=False)
+                logger.info("共享内存连接成功（复用模式）")
+                return True
+            return False
+    
+    def _check_existing_tq_working(self) -> bool:
+        try:
+            if not is_trading_time():
+                logger.info("非交易时段，不需要检测TQ状态")
+                return True
+            
+            logger.info("检测TQ是否可用...")
+            
+            try:
+                shm = SharedMemoryBuffer(name="tdx_l2_shared_mem", create=False)
+                quote = shm.read_quote("000001.SZ")
+                if quote and quote.last_price > 0:
+                    logger.info(f"共享内存数据正常: 000001.SZ price={quote.last_price}")
+                    shm.close()
+                    return True
+                shm.close()
+            except Exception as e:
+                logger.debug(f"共享内存检测失败: {e}")
+            
+            for proc in psutil.process_iter(['pid', 'name', 'cmdline']):
+                try:
+                    if proc.info['name'] and 'python' in proc.info['name'].lower():
+                        cmdline = ' '.join(proc.info.get('cmdline', []))
+                        if 'tdx_server_launcher' in cmdline or 'ddyj_monitor' in cmdline:
+                            if proc.pid != os.getpid():
+                                logger.info(f"发现其他TQ策略进程: PID={proc.pid}, cmdline={cmdline[:50]}...")
+                                return True
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+            
+            logger.warning("无法确认TQ状态")
+            return False
+            
+        except Exception as e:
+            logger.error(f"检测TQ状态异常: {e}")
+            return False
+    
+    def load_config(self) -> None:
+        global BUY_THRESHOLD, SELL_THRESHOLD
+        
+        try:
+            if os.path.exists(CONFIG_TXT):
+                with open(CONFIG_TXT, 'r', encoding='utf-8') as f:
+                    for line in f:
+                        line = line.strip()
+                        if line.startswith('buy_threshold='):
+                            BUY_THRESHOLD = int(line.split('=')[1])
+                        elif line.startswith('sell_threshold='):
+                            SELL_THRESHOLD = int(line.split('=')[1])
+                logger.info(f"配置加载: buy>={BUY_THRESHOLD}, sell>={SELL_THRESHOLD}")
+        except Exception as e:
+            logger.error(f"加载配置失败: {e}")
+        
+        self._load_stocks()
+    
+    def _load_stocks(self) -> None:
+        stocks = set()
+        
+        zxg_path = os.path.join(TDX_DIR, "blocknew", "ZXG.blk")
+        if os.path.exists(zxg_path):
+            zxg_stocks = self._parse_blk_file(zxg_path)
+            stocks.update(zxg_stocks)
+            logger.info(f"从自选股添加 {len(zxg_stocks)} 只股票")
+        
+        zccg_path = os.path.join(TDX_DIR, "blocknew", "ZCCG.blk")
+        if os.path.exists(zccg_path):
+            zccg_stocks = self._parse_blk_file(zccg_path)
+            stocks.update(zccg_stocks)
+            logger.info(f"从持仓添加 {len(zccg_stocks)} 只股票")
+        
+        self.monitored_stocks = list(stocks)
+        logger.info(f"监控股票池: {len(self.monitored_stocks)} 只")
+    
+    def _parse_blk_file(self, filepath: str):
+        stocks = []
+        try:
+            with open(filepath, 'r', encoding='gbk', errors='ignore') as f:
+                content = f.read()
+            
+            codes = []
+            if '\n' in content:
+                codes = [line.strip() for line in content.split('\n') if line.strip()]
+            elif ',' in content:
+                codes = [c.strip() for c in content.split(',') if c.strip()]
+            else:
+                codes = [content.strip()]
+            
+            for code in codes:
+                if not code or len(code) < 6:
+                    continue
+                code = code.strip()
+                if len(code) == 7:
+                    market_code = code[0]
+                    stock_code = code[1:7]
+                    market = "SH" if market_code == '1' else "SZ"
+                else:
+                    stock_code = code[:6]
+                    market = "SH" if stock_code.startswith("6") else "SZ"
+                full_code = f"{stock_code}.{market}"
+                if full_code not in stocks:
+                    stocks.append(full_code)
+        except Exception as e:
+            logger.error(f"解析板块文件失败 {filepath}: {e}")
+        
+        return stocks
+    
+    def _save_blocks(self) -> None:
+        blocks_data = {}
+        block_dir = os.path.join(TDX_DIR, "blocknew")
+        
+        if os.path.exists(block_dir):
+            for filename in os.listdir(block_dir):
+                if filename.endswith('.blk'):
+                    block_name = filename[:-4]
+                    stocks = self._parse_blk_file(os.path.join(block_dir, filename))
+                    if stocks:
+                        blocks_data[block_name] = stocks
+        
+        blocks_data["策略自选"] = self.monitored_stocks
+        
+        blocks_file = os.path.join(DATA_DIR, "blocks.json")
+        os.makedirs(os.path.dirname(blocks_file), exist_ok=True)
+        with open(blocks_file, 'w', encoding='utf-8') as f:
+            json.dump(blocks_data, f, ensure_ascii=False, indent=2)
+        logger.info(f"板块数据已保存: {len(blocks_data)} 个板块")
+    
+    def fetch_snapshot_batch(self) -> None:
+        if not self.monitored_stocks or not self.tq:
+            return
+        
+        start = self.current_batch_idx
+        end = min(start + BATCH_SIZE, len(self.monitored_stocks))
+        batch_codes = self.monitored_stocks[start:end]
+        
+        for code in batch_codes:
+            try:
+                snapshot = self._get_snapshot(code)
+                if snapshot:
+                    self._process_snapshot(code, snapshot)
+            except Exception as e:
+                logger.debug(f"处理 {code} 失败: {e}")
+        
+        self.current_batch_idx = end if end < len(self.monitored_stocks) else 0
+        self.stats["total_snapshots"] += len(batch_codes)
+    
+    def _get_snapshot(self, code: str):
+        try:
+            if hasattr(self.tq, 'get_market_snapshot'):
+                snapshot = self.tq.get_market_snapshot(code)
+                if snapshot:
+                    result = dict(snapshot) if not isinstance(snapshot, dict) else snapshot
+                    return result
+                else:
+                    logger.debug(f"获取快照返回空 {code}")
+            else:
+                logger.warning(f"TQ没有get_market_snapshot方法")
+            return None
+        except Exception as e:
+            logger.error(f"获取快照失败 {code}: {e}")
+            return None
+    
+    def _process_snapshot(self, code: str, snapshot) -> None:
+        if isinstance(snapshot, dict):
+            price = float(snapshot.get("last_price", 0) or snapshot.get("Now", 0) or 0)
+            current_vol = int(snapshot.get("volume", 0) or snapshot.get("Volume", 0) or 0)
+        else:
+            price = float(getattr(snapshot, 'last_price', 0) or getattr(snapshot, 'Now', 0) or 0)
+            current_vol = int(getattr(snapshot, 'volume', 0) or getattr(snapshot, 'Volume', 0) or 0)
+
+        if not price or not current_vol:
+            return
+        
+        self.snapshot_cache[code] = snapshot
+        
+        prev_vol = self.prev_volume.get(code, 0)
+        if prev_vol > 0 and current_vol > prev_vol:
+            vol_change = current_vol - prev_vol
+            self._fetch_and_save_ticks(code, snapshot, vol_change)
+            self._check_alerts(code, snapshot, vol_change)
+        
+        self.prev_volume[code] = current_vol
+        self._save_snapshot(code, snapshot)
+    
+    def _fetch_and_save_ticks(self, code: str, snapshot, vol_change: int) -> None:
+        pass
+    
+    def _save_ticks_to_shm(self, code: str, ticks: list) -> None:
+        if not self.shm_buffer:
+            return
+        
+        try:
+            tick_objects = []
+            for t in ticks:
+                tick = TickData(
+                    code=code,
+                    price=float(t.get('price', 0)),
+                    volume=int(t.get('volume', 0)),
+                    turnover=float(t.get('turnover', 0)),
+                    direction=int(t.get('direction', 0)),
+                    time=t.get('time', ''),
+                )
+                tick_objects.append(tick)
+            
+            if tick_objects:
+                self.shm_buffer.write_ticks(code, tick_objects)
+                logger.debug(f"写入共享内存逐笔数据: {code} {len(tick_objects)}条")
+        except Exception as e:
+            logger.debug(f"写入共享内存逐笔数据失败 {code}: {e}")
+    
+    def _save_ticks(self, code: str, ticks: list) -> None:
+        os.makedirs(TICKS_DIR, exist_ok=True)
+        ticks_file = os.path.join(TICKS_DIR, f"{code.replace('.', '_')}.json")
+        
+        try:
+            all_ticks = []
+            if os.path.exists(ticks_file):
+                with open(ticks_file, 'r', encoding='utf-8') as f:
+                    all_ticks = json.load(f)
+            
+            existing_times = {t.get('time', '') for t in all_ticks}
+            for tick in ticks:
+                tick_time = tick.get('time', '')
+                if tick_time and tick_time not in existing_times:
+                    all_ticks.append(tick)
+            
+            all_ticks = sorted(all_ticks, key=lambda x: x.get('time', ''), reverse=True)
+            all_ticks = all_ticks[:TICKS_MAX_COUNT]
+            
+            with open(ticks_file, 'w', encoding='utf-8') as f:
+                json.dump(all_ticks, f, ensure_ascii=False, indent=2)
+                
+        except Exception as e:
+            logger.debug(f"保存逐笔数据失败 {code}: {e}")
+    
+    def _check_alerts(self, code: str, snapshot, vol_change: int) -> None:
+        price = self._get_price(snapshot)
+        amount_change = vol_change * price
+        
+        if amount_change >= BUY_THRESHOLD:
+            self._save_alert(code, snapshot, "大单买入", amount_change)
+        elif amount_change >= SELL_THRESHOLD:
+            self._save_alert(code, snapshot, "大单卖出", amount_change)
+    
+    def _get_price(self, snapshot) -> float:
+        if isinstance(snapshot, dict):
+            return float(snapshot.get("last_price", 0) or snapshot.get("Now", 0) or 0)
+        else:
+            return float(getattr(snapshot, 'last_price', 0) or getattr(snapshot, 'Now', 0) or 0)
+    
+    def _get_attr(self, obj, name, default=0):
+        if isinstance(obj, dict):
+            val = obj.get(name, default)
+        else:
+            val = getattr(obj, name, default)
+        return val if val else default
+    
+    def _save_snapshot(self, code: str, snapshot) -> None:
+        try:
+            if isinstance(snapshot, dict):
+                volume = int(snapshot.get('volume', 0) or snapshot.get('Volume', 0) or 0)
+                amount = float(snapshot.get('amount', 0) or snapshot.get('Amount', 0) or 0)
+            else:
+                volume = int(getattr(snapshot, 'volume', 0) or getattr(snapshot, 'Volume', 0) or 0)
+                amount = float(getattr(snapshot, 'amount', 0) or getattr(snapshot, 'Amount', 0) or 0)
+
+            quote = StockQuote(
+                code=code,
+                name=self._get_attr(snapshot, 'name', self._get_attr(snapshot, 'stock_name', '')),
+                last_price=float(self._get_attr(snapshot, 'last_price', self._get_attr(snapshot, 'Now', 0))),
+                open=float(self._get_attr(snapshot, 'open', 0)),
+                high=float(self._get_attr(snapshot, 'high', 0)),
+                low=float(self._get_attr(snapshot, 'low', 0)),
+                close=float(self._get_attr(snapshot, 'last_close', 0)),
+                volume=volume,
+                amount=amount,
+                bid_price1=float(self._get_attr(snapshot, 'bid_price1', 0) or 0),
+                bid_volume1=int(self._get_attr(snapshot, 'bid_volume1', 0) or 0),
+                ask_price1=float(self._get_attr(snapshot, 'ask_price1', 0) or 0),
+                ask_volume1=int(self._get_attr(snapshot, 'ask_volume1', 0) or 0),
+                timestamp=str(time.time()),
+                source="tdx_server",
+                version=self._get_next_version(code),
+            )
+
+            self.shm_buffer.write_quote(quote)
+
+        except Exception as e:
+            logger.error(f"保存快照失败 {code}: {e}")
+
+    def _get_next_version(self, code: str) -> int:
+        self._snapshot_versions[code] = self._snapshot_versions.get(code, 0) + 1
+        return self._snapshot_versions[code]
+    
+    def _save_alert(self, code: str, snapshot, alert_type: str, amount: float) -> None:
+        price = float(self._get_attr(snapshot, 'last_price', self._get_attr(snapshot, 'Now', 0)))
+        alert = {
+            "code": code,
+            "name": self._get_attr(snapshot, 'name', self._get_attr(snapshot, 'stock_name', '')),
+            "type": alert_type,
+            "price": price,
+            "amount": amount,
+            "volume": int(amount / price) if price > 0 else 0,
+            "timestamp": time.time(),
+            "direction": 1 if "买入" in alert_type else -1,
+        }
+        
+        alerts_file = os.path.join(DATA_DIR, "alerts.json")
+        
+        try:
+            if os.path.exists(alerts_file):
+                with open(alerts_file, 'r', encoding='utf-8') as f:
+                    alerts = json.load(f)
+            else:
+                alerts = []
+            
+            alerts.insert(0, alert)
+            alerts = alerts[:100]
+            
+            with open(alerts_file, 'w', encoding='utf-8') as f:
+                json.dump(alerts, f, ensure_ascii=False, indent=2)
+            
+            self.stats["total_alerts"] += 1
+            logger.info(f"[ALERT] {alert_type} {code} {alert['name']} 金额:{amount:.0f}")
+        except Exception as e:
+            logger.error(f"保存预警失败: {e}")
+    
+    def _update_status(self) -> None:
+        status = {
+            "running": self.running,
+            "mode": "real" if is_trading_time() else "mock",
+            "uptime": int(time.time() - self.stats["start_time"]),
+            "stocks_count": len(self.monitored_stocks),
+            "total_snapshots": self.stats["total_snapshots"],
+            "total_alerts": self.stats["total_alerts"],
+        }
+        
+        status_file = os.path.join(DATA_DIR, "status.json")
+        with open(status_file, 'w', encoding='utf-8') as f:
+            json.dump(status, f, ensure_ascii=False, indent=2)
+    
+    def _main_loop(self) -> None:
+        logger.info(f"主循环启动, 批次大小: {BATCH_SIZE}")
+
+        while not self.stop_event.is_set():
+            try:
+                if not is_trading_time():
+                    self.stop_event.wait(60)
+                    continue
+
+                self.fetch_snapshot_batch()
+                self._update_status()
+                self.stop_event.wait(0.01)
+
+            except Exception as e:
+                logger.error(f"主循环异常: {e}")
+                self.stop_event.wait(1)
+
+        logger.info("主循环停止")
+    
+    def start(self) -> None:
+        if self.running:
+            logger.warning("服务器已在运行")
+            return
+        
+        self.stop_event.clear()
+        
+        logger.info("=" * 60)
+        logger.info("TDX Data Server 启动中...")
+        logger.info("=" * 60)
+        
+        retry_delay = 10
+        
+        while not self.stop_event.is_set():
+            if not is_trading_time():
+                logger.info("非交易时段，等待...")
+                self.stop_event.wait(60)
+                continue
+            
+            if self._init_tq():
+                break
+            
+            logger.warning(f"TQ初始化失败，{retry_delay}秒后重试...")
+            self.stop_event.wait(retry_delay)
+            retry_delay = min(retry_delay * 2, 60)
+        
+        if self.stop_event.is_set():
+            return
+        
+        self.load_config()
+        self._save_blocks()
+        
+        self.running = True
+        self._main_loop()
+    
+    def stop(self) -> None:
+        logger.info("服务器停止中...")
+        self.running = False
+        self.stop_event.set()
+        if self.tq:
+            try:
+                self.tq.close()
+            except:
+                pass
+
+
+def main():
+    server = TDXDataServer()
+    
+    def signal_handler(signum, frame):
+        server.stop()
+        sys.exit(0)
+    
+    signal.signal(signal.SIGINT, signal_handler)
+    signal.signal(signal.SIGTERM, signal_handler)
+    
+    logger.info("=" * 60)
+    logger.info("TDX Data Server 守护进程启动")
+    logger.info("=" * 60)
+    logger.info(f"交易时段: {TRADING_START} - {TRADING_END}")
+    
+    while True:
+        try:
+            if is_trading_time():
+                logger.info("进入交易时段，启动服务器...")
+                server.start()
+                logger.info("服务器已停止，等待下一个交易时段...")
+            else:
+                now = datetime.now()
+                if now.weekday() >= 5:
+                    logger.info(f"周末休市，等待周一开盘...")
+                    time.sleep(3600)
+                else:
+                    current_time = now.time()
+                    if current_time < TRADING_START:
+                        wait_seconds = (datetime.combine(now.date(), TRADING_START) - now).total_seconds()
+                        logger.info(f"非交易时段，等待 {int(wait_seconds)} 秒后开盘...")
+                    else:
+                        wait_seconds = (datetime.combine(now.date() + timedelta(days=1), TRADING_START) - now).total_seconds()
+                        logger.info(f"今日已收盘，等待明日开盘...")
+                    
+                    time.sleep(min(wait_seconds, 300))
+        except KeyboardInterrupt:
+            logger.info("收到中断信号，退出...")
+            break
+        except Exception as e:
+            logger.error(f"主循环异常: {e}")
+            time.sleep(10)
+
+
+if __name__ == "__main__":
+    main()

@@ -121,14 +121,14 @@ class SharedStorage:
     
     def _read_json(self, filepath: str) -> Any:
         try:
-            with FileLock():
-                with open(filepath, 'r', encoding='utf-8') as f:
-                    return json.load(f)
+            with open(filepath, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+                return data
         except FileNotFoundError:
             return None
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as e:
             return None
-        except Exception:
+        except Exception as e:
             return None
     
     def _write_json(self, filepath: str, data: Any) -> bool:
