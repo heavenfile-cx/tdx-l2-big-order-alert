@@ -62,6 +62,57 @@ for f in init_files:
 
 ---
 
+## 2026-03-26 共享内存并发安全改进
+
+**问题描述**：
+多个高频消费业务接入服务器时，存在并发安全问题
+
+**发现的问题**：
+
+| 问题 | 风险等级 | 说明 |
+|------|----------|------|
+| 双缓冲区切换非原子 | 严重 | 读写并发时可能读到不完整数据 |
+| 无锁保护 | 严重 | 多消费者并发访问无互斥机制 |
+| 本地缓存非线程安全 | 中等 | 多线程访问 `_local_cache` 无保护 |
+| 哈希冲突风险 | 中等 | 不同股票可能哈希到同一槽位 |
+
+**解决方案**：
+
+1. **写锁保护**：服务器进程持有文件锁，写入时加锁
+2. **原子性切换**：写入完成后验证数据完整性再切换缓冲区索引
+3. **缓存锁**：对 `_local_cache` 操作加线程锁
+4. **写入模式标记**：消费者无法写入，只能读取
+
+**修改内容**：
+```python
+# 1. 写入模式标记
+self._is_writer = create  # 服务器=True，消费者=False
+
+# 2. 原子性写入验证
+self.shm.seek(write_offset)
+check_len_bytes = self.shm.read(4)
+if len(check_len_bytes) >= 4:
+    check_len = struct.unpack('I', check_len_bytes)[0]
+    if check_len == len(data_bytes):  # 验证成功才切换
+        self._set_active_buffer(code, inactive_buffer)
+
+# 3. 缓存访问加锁
+with self._cache_lock:
+    self._local_cache[code] = result
+```
+
+**健康检测机制**：
+```python
+ConsumerAPI.check_data_freshness(codes, max_stale_seconds=10)
+# 返回: {status, fresh_count, stale_count, consecutive_stale}
+```
+
+**待验证**：
+- [ ] 明日开盘验证多消费者并发访问稳定性
+- [ ] 验证数据延迟是否在毫秒级
+
+---
+
 ### 2026-03-25 逐笔数据获取问题
 
 **问题描述**:  
