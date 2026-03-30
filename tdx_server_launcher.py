@@ -70,6 +70,7 @@ class TDXDataServer:
         self.prev_volume = {}
         self.current_batch_idx = 0
         self._snapshot_versions = {}
+        self._config_mtime = 0
         self.stats = {
             "start_time": time.time(),
             "total_snapshots": 0,
@@ -158,9 +159,9 @@ class TDXDataServer:
             logger.error(f"检测TQ状态异常: {e}")
             return False
     
-    def load_config(self) -> None:
+    def load_config(self) -> bool:
         global BUY_THRESHOLD, SELL_THRESHOLD
-        
+
         try:
             if os.path.exists(CONFIG_TXT):
                 with open(CONFIG_TXT, 'r', encoding='utf-8') as f:
@@ -173,26 +174,87 @@ class TDXDataServer:
                 logger.info(f"配置加载: buy>={BUY_THRESHOLD}, sell>={SELL_THRESHOLD}")
         except Exception as e:
             logger.error(f"加载配置失败: {e}")
-        
-        self._load_stocks()
-    
-    def _load_stocks(self) -> None:
+
+        return self._load_stocks()
+
+    def _load_stocks(self) -> bool:
         stocks = set()
-        
-        zxg_path = os.path.join(TDX_DIR, "blocknew", "ZXG.blk")
-        if os.path.exists(zxg_path):
-            zxg_stocks = self._parse_blk_file(zxg_path)
-            stocks.update(zxg_stocks)
-            logger.info(f"从自选股添加 {len(zxg_stocks)} 只股票")
-        
-        zccg_path = os.path.join(TDX_DIR, "blocknew", "ZCCG.blk")
-        if os.path.exists(zccg_path):
-            zccg_stocks = self._parse_blk_file(zccg_path)
-            stocks.update(zccg_stocks)
-            logger.info(f"从持仓添加 {len(zccg_stocks)} 只股票")
-        
+
+        if os.path.exists(CONFIG_TXT):
+            try:
+                with open(CONFIG_TXT, 'r', encoding='utf-8') as f:
+                    for line in f:
+                        line = line.strip()
+                        if not line or line.startswith('#'):
+                            continue
+                        if 'and' in line:
+                            blocks = [b.strip() for b in line.split('and')]
+                            self._load_block_intersection(stocks, blocks)
+                        else:
+                            self._load_block_stocks(stocks, line.strip())
+
+                logger.info(f"从配置文件添加 {len(stocks)} 只股票")
+            except Exception as e:
+                logger.error(f"读取配置文件失败: {e}")
+                return False
+
+        if not stocks:
+            zxg_path = os.path.join(TDX_DIR, "blocknew", "ZXG.blk")
+            if os.path.exists(zxg_path):
+                zxg_stocks = self._parse_blk_file(zxg_path)
+                stocks.update(zxg_stocks)
+                logger.info(f"从自选股添加 {len(zxg_stocks)} 只股票")
+
+            zccg_path = os.path.join(TDX_DIR, "blocknew", "ZCCG.blk")
+            if os.path.exists(zccg_path):
+                zccg_stocks = self._parse_blk_file(zccg_path)
+                stocks.update(zccg_stocks)
+                logger.info(f"从持仓添加 {len(zccg_stocks)} 只股票")
+
+        old_count = len(self.monitored_stocks)
         self.monitored_stocks = list(stocks)
+        new_count = len(self.monitored_stocks)
+
+        if old_count != new_count:
+            logger.info(f"监控股票池变更: {old_count} -> {new_count} 只")
+            self._reset_volumes()
+            self._save_blocks()
+
         logger.info(f"监控股票池: {len(self.monitored_stocks)} 只")
+        return True
+
+    def _load_block_stocks(self, stocks: set, block_name: str) -> None:
+        block_dir = os.path.join(TDX_DIR, "blocknew")
+
+        if block_name == "zxg" or block_name == "自选股":
+            zxg_path = os.path.join(block_dir, "ZXG.blk")
+            if os.path.exists(zxg_path):
+                zxg_stocks = self._parse_blk_file(zxg_path)
+                stocks.update(zxg_stocks)
+        elif block_name == "CC" or block_name == "持仓":
+            zccg_path = os.path.join(block_dir, "ZCCG.blk")
+            if os.path.exists(zccg_path):
+                zccg_stocks = self._parse_blk_file(zccg_path)
+                stocks.update(zccg_stocks)
+        else:
+            block_file = os.path.join(block_dir, f"{block_name}.blk")
+            if os.path.exists(block_file):
+                block_stocks = self._parse_blk_file(block_file)
+                stocks.update(block_stocks)
+
+    def _load_block_intersection(self, stocks: set, blocks: list) -> None:
+        if not blocks:
+            return
+
+        first_stocks = set()
+        self._load_block_stocks(first_stocks, blocks[0])
+
+        for block_name in blocks[1:]:
+            block_stocks = set()
+            self._load_block_stocks(block_stocks, block_name)
+            first_stocks = first_stocks.intersection(block_stocks)
+
+        stocks.update(first_stocks)
     
     def _parse_blk_file(self, filepath: str):
         stocks = []
@@ -246,6 +308,28 @@ class TDXDataServer:
         with open(blocks_file, 'w', encoding='utf-8') as f:
             json.dump(blocks_data, f, ensure_ascii=False, indent=2)
         logger.info(f"板块数据已保存: {len(blocks_data)} 个板块")
+
+    def _reset_volumes(self) -> None:
+        self.prev_volume = {}
+        self.snapshot_cache = {}
+        self.current_batch_idx = 0
+        logger.info("已重置成交量追踪（配置变更后）")
+
+    def _check_config_reload(self) -> bool:
+        if not os.path.exists(CONFIG_TXT):
+            return False
+
+        try:
+            mtime = os.path.getmtime(CONFIG_TXT)
+            if mtime != self._config_mtime:
+                self._config_mtime = mtime
+                logger.info(f"检测到配置文件变更，重新加载...")
+                if self.load_config():
+                    logger.info(f"配置热加载成功，监控 {len(self.monitored_stocks)} 只股票")
+                    return True
+        except Exception as e:
+            logger.debug(f"检查配置文件变更失败: {e}")
+        return False
     
     def fetch_snapshot_batch(self) -> None:
         if not self.monitored_stocks or not self.tq:
@@ -463,6 +547,7 @@ class TDXDataServer:
     
     def _main_loop(self) -> None:
         logger.info(f"主循环启动, 批次大小: {BATCH_SIZE}")
+        self._config_mtime = os.path.getmtime(CONFIG_TXT) if os.path.exists(CONFIG_TXT) else 0
 
         while not self.stop_event.is_set():
             try:
@@ -470,6 +555,7 @@ class TDXDataServer:
                     self.stop_event.wait(60)
                     continue
 
+                self._check_config_reload()
                 self.fetch_snapshot_batch()
                 self._update_status()
                 self.stop_event.wait(0.01)
