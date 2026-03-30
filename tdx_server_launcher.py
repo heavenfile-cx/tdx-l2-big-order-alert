@@ -48,8 +48,6 @@ CONFIG_TXT = r"D:\new_tdx64\PYPlugins\user\ddyj_config.txt"
 TRADING_START = dt_time(9, 15)
 TRADING_END = dt_time(15, 5)
 
-BUY_THRESHOLD = 5000000
-SELL_THRESHOLD = 5000000
 POLL_INTERVAL = 0.1
 BATCH_SIZE = 100
 TICKS_MAX_COUNT = 100
@@ -78,7 +76,6 @@ class TDXDataServer:
             "start_time": time.time(),
             "total_snapshots": 0,
             "total_ticks": 0,
-            "total_alerts": 0,
         }
         self.tq = None
         self.shm_buffer = None
@@ -163,18 +160,8 @@ class TDXDataServer:
             return False
     
     def load_config(self) -> bool:
-        global BUY_THRESHOLD, SELL_THRESHOLD
-
         try:
-            if os.path.exists(CONFIG_TXT):
-                with open(CONFIG_TXT, 'r', encoding='utf-8') as f:
-                    for line in f:
-                        line = line.strip()
-                        if line.startswith('buy_threshold='):
-                            BUY_THRESHOLD = int(line.split('=')[1])
-                        elif line.startswith('sell_threshold='):
-                            SELL_THRESHOLD = int(line.split('=')[1])
-                logger.info(f"配置加载: buy>={BUY_THRESHOLD}, sell>={SELL_THRESHOLD}")
+            logger.info("加载配置文件...")
         except Exception as e:
             logger.error(f"加载配置失败: {e}")
 
@@ -264,6 +251,7 @@ class TDXDataServer:
 
     def _get_tq_block_stocks(self, block_name: str) -> list:
         if not self.tq:
+            logger.info(f"TQ板块 {block_name}: 无TQ连接")
             return []
 
         stocks = []
@@ -277,8 +265,11 @@ class TDXDataServer:
                         if len(code) >= 6:
                             market = "SH" if code.startswith("6") else "SZ"
                             stocks.append(f"{code[:6]}.{market}")
+                    logger.info(f"TQ板块 {block_name} (type={block_type}): {len(stocks)} 只")
                     if stocks:
                         break
+                else:
+                    logger.debug(f"TQ板块 {block_name} (type={block_type}): 无结果")
             except Exception as e:
                 logger.debug(f"TQ获取板块 {block_name} (type={block_type}) 失败: {e}")
 
@@ -290,9 +281,12 @@ class TDXDataServer:
                         if len(code) >= 6:
                             market = "SH" if code.startswith("6") else "SZ"
                             stocks.append(f"{code[:6]}.{market}")
+                    logger.info(f"TQ板块 {block_name} (默认): {len(stocks)} 只")
             except Exception as e:
                 logger.debug(f"TQ获取板块 {block_name} 失败: {e}")
 
+        if not stocks:
+            logger.info(f"TQ板块 {block_name}: 获取失败")
         return stocks
 
     def _parse_expression(self, expr: str) -> set:
@@ -508,8 +502,7 @@ class TDXDataServer:
         if prev_vol > 0 and current_vol > prev_vol:
             vol_change = current_vol - prev_vol
             self._fetch_and_save_ticks(code, snapshot, vol_change)
-            self._check_alerts(code, snapshot, vol_change)
-        
+
         self.prev_volume[code] = current_vol
         self._save_snapshot(code, snapshot)
     
@@ -563,16 +556,7 @@ class TDXDataServer:
                 
         except Exception as e:
             logger.debug(f"保存逐笔数据失败 {code}: {e}")
-    
-    def _check_alerts(self, code: str, snapshot, vol_change: int) -> None:
-        price = self._get_price(snapshot)
-        amount_change = vol_change * price
-        
-        if amount_change >= BUY_THRESHOLD:
-            self._save_alert(code, snapshot, "大单买入", amount_change)
-        elif amount_change >= SELL_THRESHOLD:
-            self._save_alert(code, snapshot, "大单卖出", amount_change)
-    
+
     def _get_price(self, snapshot) -> float:
         if isinstance(snapshot, dict):
             return float(snapshot.get("last_price", 0) or snapshot.get("Now", 0) or 0)
@@ -622,39 +606,6 @@ class TDXDataServer:
     def _get_next_version(self, code: str) -> int:
         self._snapshot_versions[code] = self._snapshot_versions.get(code, 0) + 1
         return self._snapshot_versions[code]
-    
-    def _save_alert(self, code: str, snapshot, alert_type: str, amount: float) -> None:
-        price = float(self._get_attr(snapshot, 'last_price', self._get_attr(snapshot, 'Now', 0)))
-        alert = {
-            "code": code,
-            "name": self._get_attr(snapshot, 'name', self._get_attr(snapshot, 'stock_name', '')),
-            "type": alert_type,
-            "price": price,
-            "amount": amount,
-            "volume": int(amount / price) if price > 0 else 0,
-            "timestamp": time.time(),
-            "direction": 1 if "买入" in alert_type else -1,
-        }
-        
-        alerts_file = os.path.join(DATA_DIR, "alerts.json")
-        
-        try:
-            if os.path.exists(alerts_file):
-                with open(alerts_file, 'r', encoding='utf-8') as f:
-                    alerts = json.load(f)
-            else:
-                alerts = []
-            
-            alerts.insert(0, alert)
-            alerts = alerts[:100]
-            
-            with open(alerts_file, 'w', encoding='utf-8') as f:
-                json.dump(alerts, f, ensure_ascii=False, indent=2)
-            
-            self.stats["total_alerts"] += 1
-            logger.info(f"[ALERT] {alert_type} {code} {alert['name']} 金额:{amount:.0f}")
-        except Exception as e:
-            logger.error(f"保存预警失败: {e}")
 
     def _main_loop(self) -> None:
         logger.info(f"主循环启动, 批次大小: {BATCH_SIZE}")
