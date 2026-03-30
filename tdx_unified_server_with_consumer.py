@@ -361,6 +361,7 @@ class BlockLoader:
         try:
             self._load_stock_names()
             self._load_infoharbor_block()
+            self._load_block_gn()
             self._load_custom_blocks()
             self._loaded = True
             logger.info(f"板块数据加载完成: {len(self._stock_to_blocks)} 只股票")
@@ -424,6 +425,35 @@ class BlockLoader:
                 for code in stock_codes:
                     block_name = f"{current_prefix}_{current_block}"
                     self._add_stock_block(code, block_name)
+
+    def _load_block_gn(self):
+        """加载系统概念板块 block_gn.dat"""
+        block_gn_file = os.path.join(self.hq_cache_dir, "block_gn.dat")
+        if not os.path.exists(block_gn_file):
+            logger.warning(f"block_gn.dat 不存在: {block_gn_file}")
+            return
+
+        try:
+            with open(block_gn_file, 'r', encoding='gbk', errors='ignore') as f:
+                content = f.read()
+
+            current_block = None
+            for line in content.split('\n'):
+                line = line.strip()
+                if not line:
+                    continue
+
+                if line.startswith('#'):
+                    current_block = line[1:].strip()
+                elif current_block:
+                    import re
+                    stock_codes = re.findall(r'[012]#(\d+)', line)
+                    for code in stock_codes:
+                        self._add_stock_block(code, current_block)
+
+            logger.info(f"加载系统概念板块: {block_gn_file}")
+        except Exception as e:
+            logger.error(f"加载 block_gn.dat 失败: {e}")
 
     def _load_custom_blocks(self):
         if not os.path.exists(self.block_dir):
