@@ -27,6 +27,7 @@ import signal
 import logging
 import threading
 from datetime import datetime, time as dt_time, timedelta
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from tdx_unified_server_with_consumer import SharedMemoryBuffer, TickData, StockQuote
 
 logging.basicConfig(
@@ -52,6 +53,7 @@ SELL_THRESHOLD = 5000000
 POLL_INTERVAL = 0.1
 BATCH_SIZE = 100
 TICKS_MAX_COUNT = 100
+FETCH_THREADS = 10
 
 
 def is_trading_time() -> bool:
@@ -418,21 +420,31 @@ class TDXDataServer:
     def fetch_snapshot_batch(self) -> None:
         if not self.monitored_stocks or not self.tq:
             return
-        
+
         start = self.current_batch_idx
         end = min(start + BATCH_SIZE, len(self.monitored_stocks))
         batch_codes = self.monitored_stocks[start:end]
-        
-        for code in batch_codes:
-            try:
-                snapshot = self._get_snapshot(code)
-                if snapshot:
-                    self._process_snapshot(code, snapshot)
-            except Exception as e:
-                logger.debug(f"处理 {code} 失败: {e}")
-        
+
+        with ThreadPoolExecutor(max_workers=FETCH_THREADS) as executor:
+            futures = {executor.submit(self._get_snapshot_safe, code): code for code in batch_codes}
+            for future in as_completed(futures):
+                code = futures[future]
+                try:
+                    snapshot = future.result()
+                    if snapshot:
+                        self._process_snapshot(code, snapshot)
+                except Exception as e:
+                    logger.debug(f"处理 {code} 失败: {e}")
+
         self.current_batch_idx = end if end < len(self.monitored_stocks) else 0
         self.stats["total_snapshots"] += len(batch_codes)
+
+    def _get_snapshot_safe(self, code: str):
+        try:
+            return self._get_snapshot(code)
+        except Exception as e:
+            logger.debug(f"获取快照异常 {code}: {e}")
+            return None
     
     def _get_snapshot(self, code: str):
         try:
@@ -616,6 +628,11 @@ class TDXDataServer:
             logger.error(f"保存预警失败: {e}")
     
     def _update_status(self) -> None:
+        self._status_update_counter = getattr(self, '_status_update_counter', 0) + 1
+        if self._status_update_counter < 60:
+            return
+        self._status_update_counter = 0
+
         status = {
             "running": self.running,
             "mode": "real" if is_trading_time() else "mock",
