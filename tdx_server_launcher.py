@@ -4,6 +4,7 @@
 
 import os
 import sys
+import re
 import psutil
 
 os.chdir(r"D:\new_tdx64\PYPlugins\user")
@@ -187,9 +188,13 @@ class TDXDataServer:
                         line = line.strip()
                         if not line or line.startswith('#'):
                             continue
-                        if 'and' in line:
-                            blocks = [b.strip() for b in line.split('and')]
+
+                        if ' and ' in line or ' 且 ' in line:
+                            blocks = [b.strip() for b in re.split(r'\s+(?:and|且)\s+', line)]
                             self._load_block_intersection(stocks, blocks)
+                        elif ' or ' in line or ' 或 ' in line:
+                            blocks = [b.strip() for b in re.split(r'\s+(?:or|或)\s+', line)]
+                            self._load_block_union(stocks, blocks)
                         else:
                             self._load_block_stocks(stocks, line.strip())
 
@@ -255,7 +260,11 @@ class TDXDataServer:
             first_stocks = first_stocks.intersection(block_stocks)
 
         stocks.update(first_stocks)
-    
+
+    def _load_block_union(self, stocks: set, blocks: list) -> None:
+        for block_name in blocks:
+            self._load_block_stocks(stocks, block_name.strip())
+
     def _parse_blk_file(self, filepath: str):
         stocks = []
         try:
