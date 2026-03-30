@@ -166,14 +166,18 @@ class SharedMemoryBuffer:
         self._is_writer = create
         if create:
             self._write_lock_file = os.path.join(os.path.expanduser("~"), f"{self.name}_write.lock")
-            self._write_lock_fd = os.open(self._write_lock_file, os.O_RDWR | os.O_CREAT, 0o666)
-            os.lockf(self._write_lock_fd, os.F_TLOCK, 1)
-            logger.info(f"获取写锁: {self._write_lock_file}")
+            try:
+                self._write_lock_fd = os.open(self._write_lock_file, os.O_RDWR | os.O_CREAT, 0o666)
+                if hasattr(os, 'lockf'):
+                    os.lockf(self._write_lock_fd, os.F_TLOCK, 1)
+                    logger.info(f"获取写锁: {self._write_lock_file}")
+                else:
+                    logger.info(f"Windows平台，跳过文件锁")
+            except Exception as e:
+                logger.warning(f"写锁获取失败（可忽略）: {e}")
+                self._write_lock_fd = None
         else:
             self._write_lock_fd = None
-            self._write_lock_file = os.path.join(os.path.expanduser("~"), f"{self.name}_write.lock")
-            if os.path.exists(self._write_lock_file):
-                self._write_lock_fd = os.open(self._write_lock_file, os.O_RDWR, 0o666)
 
     def _init_shm(self, create: bool = False):
         try:
