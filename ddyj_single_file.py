@@ -383,6 +383,10 @@ class BlockNameMapper:
     def _tokenize(self, expression: str) -> List[str]:
         """分词"""
         expression = expression.replace('　', ' ')
+        expression = expression.replace(' and ', ' 且 ')
+        expression = expression.replace(' AND ', ' 且 ')
+        expression = expression.replace(' or ', ' 或 ')
+        expression = expression.replace(' OR ', ' 或 ')
         tokens = []
         current = ""
         paren_depth = 0
@@ -1729,7 +1733,7 @@ class DDYJSystem:
 
     def _update_monitored_stocks_from_blocks(self):
         """根据配置的板块文件更新监控股票"""
-        block_file = "config/monitored_blocks.txt"
+        block_file = "data/ddyj_config.txt"
         try:
             if not os.path.exists(block_file):
                 self.logger.warning(f"板块配置文件不存在: {block_file}")
