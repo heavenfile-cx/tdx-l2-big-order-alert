@@ -189,14 +189,11 @@ class TDXDataServer:
                         if not line or line.startswith('#'):
                             continue
 
-                        if ' and ' in line or ' 且 ' in line:
-                            blocks = [b.strip() for b in re.split(r'\s+(?:and|且)\s+', line)]
-                            self._load_block_intersection(stocks, blocks)
-                        elif ' or ' in line or ' 或 ' in line:
-                            blocks = [b.strip() for b in re.split(r'\s+(?:or|或)\s+', line)]
-                            self._load_block_union(stocks, blocks)
-                        else:
-                            self._load_block_stocks(stocks, line.strip())
+                        try:
+                            block_stocks = self._parse_expression(line)
+                            stocks.update(block_stocks)
+                        except Exception as e:
+                            logger.error(f"解析配置行失败 '{line}': {e}")
 
                 logger.info(f"从配置文件添加 {len(stocks)} 只股票")
             except Exception as e:
@@ -246,6 +243,84 @@ class TDXDataServer:
             if os.path.exists(block_file):
                 block_stocks = self._parse_blk_file(block_file)
                 stocks.update(block_stocks)
+
+    def _parse_expression(self, expr: str) -> set:
+        expr = expr.strip()
+        if not expr:
+            return set()
+
+        tokens = self._tokenize(expr)
+        return self._evaluate(tokens)
+
+    def _tokenize(self, expr: str) -> list:
+        tokens = []
+        i = 0
+        while i < len(expr):
+            if expr[i] in (' ', '\t'):
+                i += 1
+            elif expr[i] == '(':
+                tokens.append(('LPAREN', '('))
+                i += 1
+            elif expr[i] == ')':
+                tokens.append(('RPAREN', ')'))
+                i += 1
+            else:
+                j = i
+                while j < len(expr) and expr[j] not in '() \t':
+                    j += 1
+                if j > i:
+                    word = expr[i:j]
+                    if re.match(r'^(?:and|or|且|或)$', word):
+                        if word in ('and', '且'):
+                            tokens.append(('AND', 'and'))
+                        else:
+                            tokens.append(('OR', 'or'))
+                    else:
+                        tokens.append(('BLOCK', word))
+                    i = j
+                else:
+                    i += 1
+        return tokens
+
+    def _evaluate(self, tokens: list) -> set:
+        return self._parse_or(tokens, 0)[0]
+
+    def _parse_or(self, tokens: list, pos: int) -> tuple:
+        left, pos = self._parse_and(tokens, pos)
+        while pos < len(tokens) and tokens[pos][0] == 'OR':
+            pos += 1
+            right, pos = self._parse_and(tokens, pos)
+            left = left.union(right)
+        return left, pos
+
+    def _parse_and(self, tokens: list, pos: int) -> tuple:
+        left, pos = self._parse_primary(tokens, pos)
+        while pos < len(tokens) and tokens[pos][0] == 'AND':
+            pos += 1
+            right, pos = self._parse_primary(tokens, pos)
+            left = left.intersection(right)
+        return left, pos
+
+    def _parse_primary(self, tokens: list, pos: int) -> tuple:
+        if pos >= len(tokens):
+            return set(), pos
+
+        token = tokens[pos]
+        if token[0] == 'LPAREN':
+            pos += 1
+            result, pos = self._parse_or(tokens, pos)
+            if pos < len(tokens) and tokens[pos][0] == 'RPAREN':
+                pos += 1
+            return result, pos
+        elif token[0] == 'BLOCK':
+            block_name = token[1].strip()
+            if not block_name:
+                return set(), pos + 1
+            stocks = set()
+            self._load_block_stocks(stocks, block_name)
+            return stocks, pos + 1
+        else:
+            return set(), pos + 1
 
     def _load_block_intersection(self, stocks: set, blocks: list) -> None:
         if not blocks:
