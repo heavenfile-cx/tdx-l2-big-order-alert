@@ -257,6 +257,43 @@ class TDXDataServer:
             stocks.update(self._parse_blk_file(blk_files["策略自选"]))
         elif block_name in ("CC", "持仓") and "ZCCG" in blk_files:
             stocks.update(self._parse_blk_file(blk_files["ZCCG"]))
+        elif self.tq:
+            tq_stocks = self._get_tq_block_stocks(block_name)
+            if tq_stocks:
+                stocks.update(tq_stocks)
+
+    def _get_tq_block_stocks(self, block_name: str) -> list:
+        if not self.tq:
+            return []
+
+        stocks = []
+        for block_type in [11, 12]:
+            try:
+                result = None
+                if hasattr(self.tq, 'get_stock_list_in_sector'):
+                    result = self.tq.get_stock_list_in_sector(block_name, block_type=block_type)
+                if result:
+                    for code in result:
+                        if len(code) >= 6:
+                            market = "SH" if code.startswith("6") else "SZ"
+                            stocks.append(f"{code[:6]}.{market}")
+                    if stocks:
+                        break
+            except Exception as e:
+                logger.debug(f"TQ获取板块 {block_name} (type={block_type}) 失败: {e}")
+
+        if not stocks and hasattr(self.tq, 'get_stock_list_in_sector'):
+            try:
+                result = self.tq.get_stock_list_in_sector(block_name)
+                if result:
+                    for code in result:
+                        if len(code) >= 6:
+                            market = "SH" if code.startswith("6") else "SZ"
+                            stocks.append(f"{code[:6]}.{market}")
+            except Exception as e:
+                logger.debug(f"TQ获取板块 {block_name} 失败: {e}")
+
+        return stocks
 
     def _parse_expression(self, expr: str) -> set:
         expr = expr.strip()
