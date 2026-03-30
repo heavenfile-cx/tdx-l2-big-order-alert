@@ -1,0 +1,13 @@
+File exists: True
+Error: unpack requires a buffer of 4 bytes
+Traceback (most recent call last):
+  File "C:\Users\Administrator\Documents\trae_projects\L2 DLL\test_block_reader.py", line 10, in <module>
+    df = BlockReader().get_df(path)
+  File "C:\Users\Administrator\AppData\Local\Programs\Python\Python314\Lib\site-packages\pytdx\reader\block_reader.py", line 20, in get_df
+    result = self.get_data(fname, result_type)
+  File "C:\Users\Administrator\AppData\Local\Programs\Python\Python314\Lib\site-packages\pytdx\reader\block_reader.py", line 40, in get_data
+    stock_count, block_type = struct.unpack("<HH", data[pos: pos+4])
+                              ~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+struct.error: unpack requires a buffer of 4 bytes
+
+Done.
