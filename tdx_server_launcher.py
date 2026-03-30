@@ -222,7 +222,6 @@ class TDXDataServer:
         if old_count != new_count:
             logger.info(f"监控股票池变更: {old_count} -> {new_count} 只")
             self._reset_volumes()
-            self._save_blocks()
 
         logger.info(f"监控股票池: {len(self.monitored_stocks)} 只")
         return True
@@ -374,26 +373,6 @@ class TDXDataServer:
             logger.error(f"解析板块文件失败 {filepath}: {e}")
         
         return stocks
-    
-    def _save_blocks(self) -> None:
-        blocks_data = {}
-        block_dir = os.path.join(TDX_DIR, "blocknew")
-        
-        if os.path.exists(block_dir):
-            for filename in os.listdir(block_dir):
-                if filename.endswith('.blk'):
-                    block_name = filename[:-4]
-                    stocks = self._parse_blk_file(os.path.join(block_dir, filename))
-                    if stocks:
-                        blocks_data[block_name] = stocks
-        
-        blocks_data["策略自选"] = self.monitored_stocks
-        
-        blocks_file = os.path.join(DATA_DIR, "blocks.json")
-        os.makedirs(os.path.dirname(blocks_file), exist_ok=True)
-        with open(blocks_file, 'w', encoding='utf-8') as f:
-            json.dump(blocks_data, f, ensure_ascii=False, indent=2)
-        logger.info(f"板块数据已保存: {len(blocks_data)} 个板块")
 
     def _reset_volumes(self) -> None:
         self.prev_volume = {}
@@ -626,26 +605,7 @@ class TDXDataServer:
             logger.info(f"[ALERT] {alert_type} {code} {alert['name']} 金额:{amount:.0f}")
         except Exception as e:
             logger.error(f"保存预警失败: {e}")
-    
-    def _update_status(self) -> None:
-        self._status_update_counter = getattr(self, '_status_update_counter', 0) + 1
-        if self._status_update_counter < 60:
-            return
-        self._status_update_counter = 0
 
-        status = {
-            "running": self.running,
-            "mode": "real" if is_trading_time() else "mock",
-            "uptime": int(time.time() - self.stats["start_time"]),
-            "stocks_count": len(self.monitored_stocks),
-            "total_snapshots": self.stats["total_snapshots"],
-            "total_alerts": self.stats["total_alerts"],
-        }
-        
-        status_file = os.path.join(DATA_DIR, "status.json")
-        with open(status_file, 'w', encoding='utf-8') as f:
-            json.dump(status, f, ensure_ascii=False, indent=2)
-    
     def _main_loop(self) -> None:
         logger.info(f"主循环启动, 批次大小: {BATCH_SIZE}")
         self._config_mtime = os.path.getmtime(CONFIG_TXT) if os.path.exists(CONFIG_TXT) else 0
@@ -658,7 +618,6 @@ class TDXDataServer:
 
                 self._check_config_reload()
                 self.fetch_snapshot_batch()
-                self._update_status()
                 self.stop_event.wait(0.01)
 
             except Exception as e:
@@ -697,8 +656,7 @@ class TDXDataServer:
             return
         
         self.load_config()
-        self._save_blocks()
-        
+
         self.running = True
         self._main_loop()
     
