@@ -232,22 +232,31 @@ class TDXDataServer:
             return
 
         blk_files = {}
+        short_names = {}
         for fname in os.listdir(block_dir):
             if fname.endswith('.blk'):
-                blk_files[fname[:-4]] = os.path.join(block_dir, fname)
+                full_name = fname[:-4]
+                blk_files[full_name] = os.path.join(block_dir, fname)
+                if full_name.startswith("ZBSJXXXXXX"):
+                    short_name = full_name[10:].rstrip('_1').rstrip('_0')
+                    short_names[short_name] = full_name
+                elif full_name.endswith('_1'):
+                    short_names[full_name[:-2]] = full_name
+                elif full_name.endswith('_0'):
+                    short_names[full_name[:-2]] = full_name
 
         if block_name in blk_files:
             block_stocks = self._parse_blk_file(blk_files[block_name])
             stocks.update(block_stocks)
-        elif block_name == "zxg":
-            if "ZXG" in blk_files:
-                stocks.update(self._parse_blk_file(blk_files["ZXG"]))
-        elif block_name in ("自选股", "策略自选"):
-            if "策略自选" in blk_files:
-                stocks.update(self._parse_blk_file(blk_files["策略自选"]))
-        elif block_name in ("CC", "持仓"):
-            if "ZCCG" in blk_files:
-                stocks.update(self._parse_blk_file(blk_files["ZCCG"]))
+        elif block_name in short_names and short_names[block_name] in blk_files:
+            block_stocks = self._parse_blk_file(blk_files[short_names[block_name]])
+            stocks.update(block_stocks)
+        elif block_name == "zxg" and "ZXG" in blk_files:
+            stocks.update(self._parse_blk_file(blk_files["ZXG"]))
+        elif block_name in ("自选股", "策略自选") and "策略自选" in blk_files:
+            stocks.update(self._parse_blk_file(blk_files["策略自选"]))
+        elif block_name in ("CC", "持仓") and "ZCCG" in blk_files:
+            stocks.update(self._parse_blk_file(blk_files["ZCCG"]))
 
     def _parse_expression(self, expr: str) -> set:
         expr = expr.strip()
