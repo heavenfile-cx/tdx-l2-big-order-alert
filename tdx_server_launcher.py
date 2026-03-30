@@ -228,22 +228,26 @@ class TDXDataServer:
 
     def _load_block_stocks(self, stocks: set, block_name: str) -> None:
         block_dir = os.path.join(TDX_DIR, "blocknew")
+        if not os.path.exists(block_dir):
+            return
 
-        if block_name == "zxg" or block_name == "自选股":
-            zxg_path = os.path.join(block_dir, "ZXG.blk")
-            if os.path.exists(zxg_path):
-                zxg_stocks = self._parse_blk_file(zxg_path)
-                stocks.update(zxg_stocks)
-        elif block_name == "CC" or block_name == "持仓":
-            zccg_path = os.path.join(block_dir, "ZCCG.blk")
-            if os.path.exists(zccg_path):
-                zccg_stocks = self._parse_blk_file(zccg_path)
-                stocks.update(zccg_stocks)
-        else:
-            block_file = os.path.join(block_dir, f"{block_name}.blk")
-            if os.path.exists(block_file):
-                block_stocks = self._parse_blk_file(block_file)
-                stocks.update(block_stocks)
+        blk_files = {}
+        for fname in os.listdir(block_dir):
+            if fname.endswith('.blk'):
+                blk_files[fname[:-4]] = os.path.join(block_dir, fname)
+
+        if block_name in blk_files:
+            block_stocks = self._parse_blk_file(blk_files[block_name])
+            stocks.update(block_stocks)
+        elif block_name == "zxg":
+            if "ZXG" in blk_files:
+                stocks.update(self._parse_blk_file(blk_files["ZXG"]))
+        elif block_name in ("自选股", "策略自选"):
+            if "策略自选" in blk_files:
+                stocks.update(self._parse_blk_file(blk_files["策略自选"]))
+        elif block_name in ("CC", "持仓"):
+            if "ZCCG" in blk_files:
+                stocks.update(self._parse_blk_file(blk_files["ZCCG"]))
 
     def _parse_expression(self, expr: str) -> set:
         expr = expr.strip()
