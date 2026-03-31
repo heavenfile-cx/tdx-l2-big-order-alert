@@ -217,7 +217,6 @@ class TDXDataServer:
         block_dir = os.path.join(TDX_DIR, "blocknew")
 
         file_stocks = self._get_block_stocks_from_file(block_name, block_dir)
-        logger.info(f"板块 {block_name}: 文件获取 {len(file_stocks)} 只")
         if file_stocks:
             stocks.update(file_stocks)
             return
@@ -225,10 +224,8 @@ class TDXDataServer:
         import tqcenter as tq_module
         tq = self.tq if self.tq else tq_module
         if not tq:
-            logger.warning(f"板块 {block_name}: 无TQ连接")
             return
         tq_stocks = self._get_tq_block_stocks(block_name)
-        logger.info(f"板块 {block_name}: TQ获取 {len(tq_stocks)} 只")
         if tq_stocks:
             stocks.update(tq_stocks)
 
@@ -295,7 +292,7 @@ class TDXDataServer:
 
     def _get_tq_block_stocks(self, block_name: str) -> list:
         import tqcenter as tq_module
-        tq = self.tq if self.tq else tq_module
+        tq = self.tq if self.tq else getattr(tq_module, 'tq', None)
         if not tq:
             return []
 
