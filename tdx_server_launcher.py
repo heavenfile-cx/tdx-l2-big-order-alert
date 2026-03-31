@@ -180,7 +180,11 @@ class TDXDataServer:
 
                         try:
                             block_stocks = self._parse_expression(line)
-                            stocks.update(block_stocks)
+                            if block_stocks:
+                                stocks.update(block_stocks)
+                                logger.info(f"配置行 '{line}': {len(block_stocks)} 只")
+                            else:
+                                logger.warning(f"配置行 '{line}': 无股票")
                         except Exception as e:
                             logger.error(f"解析配置行失败 '{line}': {e}")
 
