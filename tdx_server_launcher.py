@@ -180,11 +180,7 @@ class TDXDataServer:
 
                         try:
                             block_stocks = self._parse_expression(line)
-                            if block_stocks:
-                                stocks.update(block_stocks)
-                                logger.info(f"配置行 '{line}': {len(block_stocks)} 只")
-                            else:
-                                logger.warning(f"配置行 '{line}': 无股票")
+                            stocks.update(block_stocks)
                         except Exception as e:
                             logger.error(f"解析配置行失败 '{line}': {e}")
 
@@ -219,8 +215,22 @@ class TDXDataServer:
 
     def _load_block_stocks(self, stocks: set, block_name: str) -> None:
         block_dir = os.path.join(TDX_DIR, "blocknew")
-        if not os.path.exists(block_dir):
+
+        file_stocks = self._get_block_stocks_from_file(block_name, block_dir)
+        if file_stocks:
+            stocks.update(file_stocks)
             return
+
+        if self.tq:
+            tq_stocks = self._get_tq_block_stocks(block_name)
+            if tq_stocks:
+                stocks.update(tq_stocks)
+
+    def _get_block_stocks_from_file(self, block_name: str, block_dir: str) -> list:
+        stocks = []
+
+        if not os.path.exists(block_dir):
+            return stocks
 
         blk_files = {}
         short_names = {}
@@ -236,32 +246,54 @@ class TDXDataServer:
                 elif full_name.endswith('_0'):
                     short_names[full_name[:-2]] = full_name
 
+        blk_path = None
         if block_name in blk_files:
-            block_stocks = self._parse_blk_file(blk_files[block_name])
-            stocks.update(block_stocks)
-        elif block_name in short_names and short_names[block_name] in blk_files:
-            block_stocks = self._parse_blk_file(blk_files[short_names[block_name]])
-            stocks.update(block_stocks)
+            blk_path = blk_files[block_name]
+        elif block_name in short_names:
+            blk_path = blk_files.get(short_names[block_name])
         elif block_name == "zxg" and "ZXG" in blk_files:
-            stocks.update(self._parse_blk_file(blk_files["ZXG"]))
+            blk_path = blk_files["ZXG"]
         elif block_name in ("自选股", "策略自选") and "策略自选" in blk_files:
-            stocks.update(self._parse_blk_file(blk_files["策略自选"]))
+            blk_path = blk_files["策略自选"]
         elif block_name in ("CC", "持仓") and "ZCCG" in blk_files:
-            stocks.update(self._parse_blk_file(blk_files["ZCCG"]))
-        elif self.tq:
-            tq_stocks = self._get_tq_block_stocks(block_name)
-            if tq_stocks:
-                stocks.update(tq_stocks)
+            blk_path = blk_files["ZCCG"]
+
+        if not blk_path or not os.path.exists(blk_path):
+            return stocks
+
+        try:
+            with open(blk_path, 'r', encoding='gbk', errors='ignore') as f:
+                content = f.read()
+
+            codes = []
+            if '\n' in content:
+                codes = [line.strip() for line in content.split('\n') if line.strip()]
+            elif ',' in content:
+                codes = [c.strip() for c in content.split(',') if c.strip()]
+            else:
+                codes = [content.strip()]
+
+            for code in codes:
+                if not code or len(code) < 6:
+                    continue
+                stock_code = code[:6]
+                market = "SH" if stock_code.startswith("6") else "SZ"
+                full_code = f"{stock_code}.{market}"
+                if full_code not in stocks:
+                    stocks.append(full_code)
+
+        except Exception as e:
+            logger.debug(f"读取板块文件 {block_name} 失败: {e}")
+
+        return stocks
 
     def _get_tq_block_stocks(self, block_name: str) -> list:
         if not self.tq:
-            logger.info(f"TQ板块 {block_name}: 无TQ连接")
             return []
 
         stocks = []
         for block_type in [11, 12]:
             try:
-                result = None
                 if hasattr(self.tq, 'get_stock_list_in_sector'):
                     result = self.tq.get_stock_list_in_sector(block_name, block_type=block_type)
                 if result:
@@ -269,28 +301,11 @@ class TDXDataServer:
                         if len(code) >= 6:
                             market = "SH" if code.startswith("6") else "SZ"
                             stocks.append(f"{code[:6]}.{market}")
-                    logger.info(f"TQ板块 {block_name} (type={block_type}): {len(stocks)} 只")
                     if stocks:
                         break
-                else:
-                    logger.debug(f"TQ板块 {block_name} (type={block_type}): 无结果")
             except Exception as e:
-                logger.debug(f"TQ获取板块 {block_name} (type={block_type}) 失败: {e}")
+                pass
 
-        if not stocks and hasattr(self.tq, 'get_stock_list_in_sector'):
-            try:
-                result = self.tq.get_stock_list_in_sector(block_name)
-                if result:
-                    for code in result:
-                        if len(code) >= 6:
-                            market = "SH" if code.startswith("6") else "SZ"
-                            stocks.append(f"{code[:6]}.{market}")
-                    logger.info(f"TQ板块 {block_name} (默认): {len(stocks)} 只")
-            except Exception as e:
-                logger.debug(f"TQ获取板块 {block_name} 失败: {e}")
-
-        if not stocks:
-            logger.info(f"TQ板块 {block_name}: 获取失败")
         return stocks
 
     def _parse_expression(self, expr: str) -> set:
