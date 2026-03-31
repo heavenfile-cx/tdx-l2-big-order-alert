@@ -288,14 +288,16 @@ class TDXDataServer:
         return stocks
 
     def _get_tq_block_stocks(self, block_name: str) -> list:
-        if not self.tq:
+        import tqcenter as tq_module
+        tq = self.tq if self.tq else tq_module
+        if not tq:
             return []
 
         stocks = []
         for block_type in [11, 12]:
             try:
-                if hasattr(self.tq, 'get_stock_list_in_sector'):
-                    result = self.tq.get_stock_list_in_sector(block_name, block_type=block_type)
+                if hasattr(tq, 'get_stock_list_in_sector'):
+                    result = tq.get_stock_list_in_sector(block_name, block_type=block_type)
                 if result:
                     for code in result:
                         if len(code) >= 6:
@@ -308,8 +310,8 @@ class TDXDataServer:
 
         if not stocks:
             try:
-                if hasattr(self.tq, 'get_stock_list_in_sector'):
-                    result = self.tq.get_stock_list_in_sector(block_name)
+                if hasattr(tq, 'get_stock_list_in_sector'):
+                    result = tq.get_stock_list_in_sector(block_name)
                     if result:
                         for code in result:
                             if len(code) >= 6:
