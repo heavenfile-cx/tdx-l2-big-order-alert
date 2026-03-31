@@ -245,6 +245,8 @@ class TDXDataServer:
         if not os.path.exists(block_dir):
             return stocks
 
+        mapped_name = alias_to_block.get(block_name, block_name)
+
         blk_files = {}
         short_names = {}
         for fname in os.listdir(block_dir):
@@ -260,8 +262,8 @@ class TDXDataServer:
                     short_names[full_name[:-2]] = full_name
 
         blk_path = None
-        if block_name in blk_files:
-            blk_path = blk_files[block_name]
+        if mapped_name in blk_files:
+            blk_path = blk_files[mapped_name]
         elif block_name in short_names:
             blk_path = blk_files.get(short_names[block_name])
         elif block_name == "zxg" and "ZXG" in blk_files:
