@@ -53,7 +53,12 @@ BATCH_SIZE = 100
 TICKS_MAX_COUNT = 100
 FETCH_THREADS = 10
 
-alias_to_block = {}
+alias_to_block = {
+    "持仓": "CC",
+    "前高异动": "FG_最近异动",
+    "放量回调": "FLHD",
+    "天量预警": "TLYJ",
+}
 
 
 def is_trading_time() -> bool:
@@ -240,8 +245,6 @@ class TDXDataServer:
         if not os.path.exists(block_dir):
             return stocks
 
-        mapped_name = alias_to_block.get(block_name, block_name)
-
         blk_files = {}
         short_names = {}
         for fname in os.listdir(block_dir):
@@ -257,8 +260,8 @@ class TDXDataServer:
                     short_names[full_name[:-2]] = full_name
 
         blk_path = None
-        if mapped_name in blk_files:
-            blk_path = blk_files[mapped_name]
+        if block_name in blk_files:
+            blk_path = blk_files[block_name]
         elif block_name in short_names:
             blk_path = blk_files.get(short_names[block_name])
         elif block_name == "zxg" and "ZXG" in blk_files:
