@@ -294,6 +294,7 @@ class TDXDataServer:
         import tqcenter as tq_module
         tq = self.tq if self.tq else getattr(tq_module, 'tq', None)
         if not tq:
+            logger.warning(f"板块 {block_name}: tq对象为空")
             return []
 
         stocks = []
