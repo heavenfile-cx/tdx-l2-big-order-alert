@@ -306,6 +306,18 @@ class TDXDataServer:
             except Exception as e:
                 pass
 
+        if not stocks:
+            try:
+                if hasattr(self.tq, 'get_stock_list_in_sector'):
+                    result = self.tq.get_stock_list_in_sector(block_name)
+                    if result:
+                        for code in result:
+                            if len(code) >= 6:
+                                market = "SH" if code.startswith("6") else "SZ"
+                                stocks.append(f"{code[:6]}.{market}")
+            except Exception as e:
+                pass
+
         return stocks
 
     def _parse_expression(self, expr: str) -> set:
