@@ -53,12 +53,7 @@ BATCH_SIZE = 100
 TICKS_MAX_COUNT = 100
 FETCH_THREADS = 10
 
-alias_to_block = {
-    "持仓": "CC",
-    "前高异动": "FG_最近异动",
-    "放量回调": "FLHD",
-    "天量预警": "TLYJ",
-}
+alias_to_block = {}
 
 
 def is_trading_time() -> bool:
@@ -309,12 +304,11 @@ class TDXDataServer:
             logger.warning(f"板块 {block_name}: tq对象为空")
             return []
 
-        mapped_name = alias_to_block.get(block_name, block_name)
         stocks = []
         for block_type in [11, 12]:
             try:
                 if hasattr(tq, 'get_stock_list_in_sector'):
-                    result = tq.get_stock_list_in_sector(mapped_name, block_type=block_type)
+                    result = tq.get_stock_list_in_sector(block_name, block_type=block_type)
                 if result:
                     for code in result:
                         if len(code) >= 6:
@@ -328,7 +322,7 @@ class TDXDataServer:
         if not stocks:
             try:
                 if hasattr(tq, 'get_stock_list_in_sector'):
-                    result = tq.get_stock_list_in_sector(mapped_name)
+                    result = tq.get_stock_list_in_sector(block_name)
                     if result:
                         for code in result:
                             if len(code) >= 6:
