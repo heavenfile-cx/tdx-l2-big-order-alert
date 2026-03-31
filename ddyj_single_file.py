@@ -171,6 +171,8 @@ class BlockNameMapper:
             "虚拟电厂": "GN_虚拟电厂",
             "半导体": "ZS_半导体50",
             "前高异动": "FG_最近异动",
+            "放量回调": "FLHD",
+            "天量预警": "TLYJ",
         }
         self._loaded = False
         self._api_get_block_stocks = None
