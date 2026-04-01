@@ -29,6 +29,7 @@ import threading
 from datetime import datetime, time as dt_time, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from tdx_unified_server_with_consumer import SharedMemoryBuffer, TickData, StockQuote, BlockLoader
+from ddyj_single_file import BlockNameMapper
 
 logging.basicConfig(
     level=logging.DEBUG,
@@ -88,7 +89,9 @@ class TDXDataServer:
         self.shm_buffer = None
         self.block_loader = BlockLoader(TDX_DIR)
         self.block_loader.load()
-        logger.info(f"BlockLoader加载完成，板块数: {len(self.block_loader._block_to_stocks) if hasattr(self.block_loader, '_block_to_stocks') else 'N/A'}")
+        self.block_mapper = BlockNameMapper()
+        self.block_mapper.set_api_provider(self.block_loader.get_block_stocks)
+        self.block_mapper._loaded = True
 
     def _init_tq(self) -> bool:
         try:
@@ -189,7 +192,7 @@ class TDXDataServer:
                             continue
 
                         try:
-                            block_stocks = self._parse_expression(line)
+                            block_stocks = self.block_mapper.resolve_block_expression(line)
                             stocks.update(block_stocks)
                         except Exception as e:
                             logger.error(f"解析配置行失败 '{line}': {e}")
