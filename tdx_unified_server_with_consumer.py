@@ -27,6 +27,7 @@ import threading
 import logging
 import mmap
 import signal
+import zlib
 from datetime import datetime, time as dt_time
 from typing import Dict, List, Optional, Any
 from enum import Enum
@@ -200,11 +201,11 @@ class SharedMemoryBuffer:
         return base + buffer_idx * self.ENTRY_SIZE_PER_BUFFER
 
     def _get_buffer_index_offset(self, code: str) -> int:
-        code_hash = hash(code) % self.BUFFER_INDEX_COUNT
+        code_hash = zlib.crc32(code.encode()) % self.BUFFER_INDEX_COUNT
         return code_hash * self.BUFFER_INDEX_SIZE
 
     def _get_ticks_base_offset(self, code: str) -> int:
-        code_hash = hash(code) % self.MAX_TICKS
+        code_hash = zlib.crc32(code.encode()) % self.MAX_TICKS
         return self.ticks_region_offset + code_hash * self.ticks_entry_size
 
     def _get_active_buffer(self, code: str) -> int:
