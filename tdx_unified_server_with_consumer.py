@@ -256,6 +256,15 @@ class SharedMemoryBuffer:
             if len(check_len_bytes) >= 4:
                 check_len = struct.unpack('I', check_len_bytes)[0]
                 if check_len == len(data_bytes):
+                    check_data = self.shm.read(check_len)
+                    try:
+                        check_quote = json.loads(check_data.decode('utf-8'))
+                        if check_quote.get('code') != code:
+                            logger.error(f"共享内存写入验证失败: 请求 {code}, 实际 {check_quote.get('code')}")
+                            return False
+                    except Exception as e:
+                        logger.error(f"共享内存读取验证异常 {code}: {e}")
+                        return False
                     self._set_active_buffer(code, inactive_buffer)
 
             with self._cache_lock:

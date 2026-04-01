@@ -501,7 +501,11 @@ class TDXDataServer:
         return False
     
     def fetch_snapshot_batch(self) -> None:
-        if not self.monitored_stocks or not self.tq:
+        if not self.monitored_stocks:
+            logger.warning("fetch_snapshot_batch: monitored_stocks为空")
+            return
+        if not self.tq:
+            logger.warning("fetch_snapshot_batch: tq为空")
             return
 
         start = self.current_batch_idx
@@ -554,10 +558,11 @@ class TDXDataServer:
             current_vol = int(getattr(snapshot, 'volume', 0) or getattr(snapshot, 'Volume', 0) or 0)
 
         if not price or not current_vol:
+            logger.debug(f"跳过无效快照 {code}: price={price}, vol={current_vol}")
             return
-        
+
         self.snapshot_cache[code] = snapshot
-        
+
         prev_vol = self.prev_volume.get(code, 0)
         if prev_vol > 0 and current_vol > prev_vol:
             vol_change = current_vol - prev_vol
