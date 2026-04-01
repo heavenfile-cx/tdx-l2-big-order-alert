@@ -683,7 +683,7 @@ class TDXDataServer:
 
                 now = time.time()
                 if now - last_status_time >= 10:
-                    logger.info(f"状态: 批次处理完成, 缓存股票: {len(self._snapshot_cache)}, 快照版本数: {len(self._snapshot_versions)}")
+                    logger.info(f"状态: 监控股票: {len(self.monitored_stocks)}, 快照版本数: {len(self._snapshot_versions)}")
                     last_status_time = now
 
                 self.stop_event.wait(0.01)
