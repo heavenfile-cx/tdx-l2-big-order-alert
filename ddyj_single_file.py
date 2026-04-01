@@ -1241,11 +1241,12 @@ class FeishuNotifier:
             direction = signal.direction if signal.direction else Direction.BUY
             order_type = "买入" if direction == Direction.BUY else "卖出"
 
+            stock_display = f"{signal.stock_name} ({signal.stock_code})" if signal.stock_name and signal.stock_name != f"股票{signal.stock_code.replace('.SZ','').replace('.SH','')}" else signal.stock_code
             message = {
                 "msg_type": "text",
                 "content": {
                     "text": f"""【大单预警】{order_type}
-股票: {signal.stock_name} ({signal.stock_code})
+股票: {stock_display}
 价格: {signal.price:.2f} 元
 成交额: {signal.amount/10000:.2f} 万元
 时间: {signal.trigger_time.strftime('%Y-%m-%d %H:%M:%S')}"""
