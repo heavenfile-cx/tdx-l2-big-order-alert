@@ -1247,7 +1247,6 @@ class FeishuNotifier:
                     "text": f"""【大单预警】{order_type}
 股票: {signal.stock_name} ({signal.stock_code})
 价格: {signal.price:.2f} 元
-成交量: {signal.volume} 股
 成交额: {signal.amount/10000:.2f} 万元
 时间: {signal.trigger_time.strftime('%Y-%m-%d %H:%M:%S')}"""
                 }
@@ -1350,7 +1349,7 @@ class TdxNotifier:
 class NotificationService:
     """通知服务"""
 
-    def __init__(self):
+    def __init__(self, block_loader=None):
         self.tdx_enabled = True
         self.feishu_enabled = True
         self.tdx_notifier = TdxNotifier()
@@ -1358,12 +1357,23 @@ class NotificationService:
         self.sent_count = 0
         self.error_count = 0
         self.last_sent_time = None
+        self._block_loader = block_loader
 
         self.logger = logging.getLogger(__name__ + ".NotificationService")
+
+    def set_block_loader(self, block_loader):
+        """设置板块加载器用于获取股票名称"""
+        self._block_loader = block_loader
 
     async def send_notification(self, signal: StrategySignal) -> bool:
         """发送通知"""
         success = True
+
+        if self._block_loader and signal.stock_name in (signal.stock_code, "", None, f"股票{signal.stock_code.replace('.SZ','').replace('.SH','')}"):
+            real_name = self._block_loader.get_stock_name(signal.stock_code)
+            if real_name and real_name != f"股票{signal.stock_code.replace('.SZ','').replace('.SH','')}":
+                signal.stock_name = real_name
+                self.logger.info(f"修正股票名称: {signal.stock_code} -> {signal.stock_name}")
 
         try:
             # 发送通达信TQ信号
@@ -1783,7 +1793,7 @@ class DDYJSystem:
 
             # 2. 创建通知服务
             self.logger.info("创建通知服务...")
-            self.notification_service = NotificationService()
+            self.notification_service = NotificationService(self.consumer_api.block_loader if self.consumer_api else None)
 
             # 配置通知服务
             if self.config.get("enable_tdx_notification", True):
