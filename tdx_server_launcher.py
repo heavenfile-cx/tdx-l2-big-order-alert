@@ -670,6 +670,7 @@ class TDXDataServer:
     def _main_loop(self) -> None:
         logger.info(f"主循环启动, 批次大小: {BATCH_SIZE}")
         self._config_mtime = os.path.getmtime(CONFIG_TXT) if os.path.exists(CONFIG_TXT) else 0
+        last_status_time = 0
 
         while not self.stop_event.is_set():
             try:
@@ -679,6 +680,12 @@ class TDXDataServer:
 
                 self._check_config_reload()
                 self.fetch_snapshot_batch()
+
+                now = time.time()
+                if now - last_status_time >= 10:
+                    logger.info(f"状态: 批次处理完成, 缓存股票: {len(self._snapshot_cache)}, 快照版本数: {len(self._snapshot_versions)}")
+                    last_status_time = now
+
                 self.stop_event.wait(0.01)
 
             except Exception as e:

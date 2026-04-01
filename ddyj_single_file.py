@@ -1793,7 +1793,9 @@ class DDYJSystem:
 
             # 2. 创建通知服务
             self.logger.info("创建通知服务...")
-            self.notification_service = NotificationService(self.consumer_api.block_loader if self.consumer_api else None)
+            from tdx_unified_server_with_consumer import get_consumer_api
+            api = get_consumer_api()
+            self.notification_service = NotificationService(api.block_loader if api else None)
 
             # 配置通知服务
             if self.config.get("enable_tdx_notification", True):
