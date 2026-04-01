@@ -230,7 +230,7 @@ class TDXDataServer:
             stocks.update(file_stocks)
             return
 
-        loader_stocks = self.block_loader.get_block_stocks(block_name)
+        loader_stocks = self.block_loader.get_block_stocks(alias_to_block.get(block_name, block_name))
         logger.info(f"板块 {block_name}: BlockLoader获取 {len(loader_stocks)} 只")
         if loader_stocks:
             stocks.update(loader_stocks)
