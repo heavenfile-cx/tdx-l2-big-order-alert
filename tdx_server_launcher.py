@@ -28,7 +28,7 @@ import logging
 import threading
 from datetime import datetime, time as dt_time, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from tdx_unified_server_with_consumer import SharedMemoryBuffer, TickData, StockQuote
+from tdx_unified_server_with_consumer import SharedMemoryBuffer, TickData, StockQuote, BlockLoader
 
 logging.basicConfig(
     level=logging.DEBUG,
@@ -85,7 +85,9 @@ class TDXDataServer:
         }
         self.tq = None
         self.shm_buffer = None
-        
+        self.block_loader = BlockLoader(TDX_DIR)
+        self.block_loader.load()
+
     def _init_tq(self) -> bool:
         try:
             tq._initialized = False
@@ -228,10 +230,15 @@ class TDXDataServer:
             stocks.update(file_stocks)
             return
 
+        loader_stocks = self.block_loader.get_block_stocks(block_name)
+        logger.info(f"板块 {block_name}: BlockLoader获取 {len(loader_stocks)} 只")
+        if loader_stocks:
+            stocks.update(loader_stocks)
+            return
+
         import tqcenter as tq_module
         tq = self.tq if self.tq else getattr(tq_module, 'tq', None)
         if not tq:
-            logger.warning(f"板块 {block_name}: tq对象为空")
             return
         tq_stocks = self._get_tq_block_stocks(block_name)
         logger.info(f"板块 {block_name}: TQ获取 {len(tq_stocks)} 只")
