@@ -87,6 +87,7 @@ class TDXDataServer:
         self.shm_buffer = None
         self.block_loader = BlockLoader(TDX_DIR)
         self.block_loader.load()
+        logger.info(f"BlockLoader加载完成，板块数: {len(self.block_loader._block_to_stocks) if hasattr(self.block_loader, '_block_to_stocks') else 'N/A'}")
 
     def _init_tq(self) -> bool:
         try:
