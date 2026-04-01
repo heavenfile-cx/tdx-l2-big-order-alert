@@ -55,6 +55,7 @@ FETCH_THREADS = 10
 
 alias_to_block = {
     "持仓": "CC",
+    "前高异动": "FG_最近异动",
     "放量回调": "FLHD",
     "天量预警": "TLYJ",
 }
