@@ -200,11 +200,11 @@ class SharedMemoryBuffer:
         return base + buffer_idx * self.ENTRY_SIZE_PER_BUFFER
 
     def _get_buffer_index_offset(self, code: str) -> int:
-        code_hash = sum(ord(c) * (i + 1) for i, c in enumerate(code)) % self.BUFFER_INDEX_COUNT
+        code_hash = hash(code) % self.BUFFER_INDEX_COUNT
         return code_hash * self.BUFFER_INDEX_SIZE
 
     def _get_ticks_base_offset(self, code: str) -> int:
-        code_hash = sum(ord(c) * (i + 1) for i, c in enumerate(code)) % self.MAX_TICKS
+        code_hash = hash(code) % self.MAX_TICKS
         return self.ticks_region_offset + code_hash * self.ticks_entry_size
 
     def _get_active_buffer(self, code: str) -> int:
