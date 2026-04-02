@@ -92,6 +92,7 @@ class TDXDataServer:
         self.block_mapper = BlockNameMapper()
         self.block_mapper.set_api_provider(self.block_loader.get_block_stocks)
         self.block_mapper._loaded = True
+        self._stock_name_cache = {}
 
     def _init_tq(self) -> bool:
         try:
@@ -635,6 +636,29 @@ class TDXDataServer:
             val = getattr(obj, name, default)
         return val if val else default
     
+    def _get_stock_name_with_cache(self, code: str) -> str:
+        if code in self._stock_name_cache:
+            return self._stock_name_cache[code]
+
+        name_from_block = self.block_loader.get_stock_name(code)
+        if name_from_block and not name_from_block.startswith("股票"):
+            self._stock_name_cache[code] = name_from_block
+            return name_from_block
+
+        if self.tq:
+            try:
+                info = self.tq.get_stock_info(code)
+                if info:
+                    name = info.get('Name') or info.get('name') or info.get('stock_name', '')
+                    if name:
+                        self._stock_name_cache[code] = name
+                        return name
+            except Exception as e:
+                logger.debug(f"获取股票名称失败 {code}: {e}")
+
+        self._stock_name_cache[code] = name_from_block
+        return name_from_block
+
     def _save_snapshot(self, code: str, snapshot) -> None:
         try:
             if isinstance(snapshot, dict):
@@ -646,7 +670,7 @@ class TDXDataServer:
 
             quote = StockQuote(
                 code=code,
-                name=self._get_attr(snapshot, 'name', self._get_attr(snapshot, 'stock_name', '')),
+                name=self._get_stock_name_with_cache(code),
                 last_price=float(self._get_attr(snapshot, 'last_price', self._get_attr(snapshot, 'Now', 0))),
                 open=float(self._get_attr(snapshot, 'open', 0)),
                 high=float(self._get_attr(snapshot, 'high', 0)),

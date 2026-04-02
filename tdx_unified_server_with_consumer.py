@@ -193,7 +193,7 @@ class SharedMemoryBuffer:
             raise
 
     def _get_stock_base_offset(self, code: str) -> int:
-        code_hash = sum(ord(c) * (i + 1) for i, c in enumerate(code)) % self.MAX_STOCKS
+        code_hash = zlib.crc32(code.encode()) % self.MAX_STOCKS
         return self.HEADER_SIZE + code_hash * self.entry_size
 
     def _get_buffer_offset(self, code: str, buffer_idx: int) -> int:
