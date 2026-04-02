@@ -347,13 +347,12 @@ class SharedMemoryBuffer:
         if self.shm:
             self.shm.close()
             self.shm = None
-        if self._is_writer and self._write_lock_fd is not None:
+        if self._is_writer and hasattr(self, '_write_lock_fd') and self._write_lock_fd is not None:
             try:
                 os.close(self._write_lock_fd)
-                os.unlink(self._write_lock_file)
             except:
                 pass
-        if os.path.exists(self._write_lock_file):
+        if hasattr(self, '_write_lock_file') and os.path.exists(self._write_lock_file):
             try:
                 os.unlink(self._write_lock_file)
             except:
