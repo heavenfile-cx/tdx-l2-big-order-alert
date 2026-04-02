@@ -149,7 +149,7 @@ class SharedMemoryBuffer:
     BUFFER_DATA_SIZE = 32 * 1024
     ENTRY_SIZE_PER_BUFFER = 4 + BUFFER_DATA_SIZE
     BUFFER_INDEX_SIZE = 4
-    BUFFER_INDEX_COUNT = 512
+    BUFFER_INDEX_COUNT = 4096
     LOCK_SIZE = 64
 
     def __init__(self, name: str = "tdx_l2_shared_mem", create: bool = False):
@@ -296,6 +296,11 @@ class SharedMemoryBuffer:
             data_bytes = self.shm.read(data_len)
             data = data_bytes.decode('utf-8').rstrip('\0')
             d = json.loads(data)
+
+            if d.get('code') != code:
+                logger.warning(f"共享内存hash碰撞: 请求 {code}, 读取 {d.get('code')}, offset={read_offset}")
+                return None
+
             result = StockQuote.from_dict(d)
             with self._cache_lock:
                 self._local_cache[code] = result
