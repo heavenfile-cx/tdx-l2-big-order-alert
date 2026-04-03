@@ -144,7 +144,7 @@ class TickData:
 
 class SharedMemoryBuffer:
     HEADER_SIZE = 4096
-    MAX_STOCKS = 400
+    MAX_STOCKS = 1000
     MAX_TICKS = 200
     BUFFER_DATA_SIZE = 32 * 1024
     ENTRY_SIZE_PER_BUFFER = 4 + BUFFER_DATA_SIZE
@@ -201,7 +201,7 @@ class SharedMemoryBuffer:
         return base + buffer_idx * self.ENTRY_SIZE_PER_BUFFER
 
     def _get_buffer_index_offset(self, code: str) -> int:
-        code_hash = zlib.crc32(code.encode()) % self.BUFFER_INDEX_COUNT
+        code_hash = zlib.crc32(code.encode()) % self.MAX_STOCKS
         return code_hash * self.BUFFER_INDEX_SIZE
 
     def _get_ticks_base_offset(self, code: str) -> int:

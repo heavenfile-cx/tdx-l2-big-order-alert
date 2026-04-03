@@ -41,6 +41,16 @@ logging.basicConfig(
 )
 logger = logging.getLogger("TDXServer")
 
+FEISHU_WEBHOOK = "https://open.feishu.cn/open-apis/bot/v2/hook/51ae198e-c503-47d4-8c9d-6c10ecc38cd1"
+
+def send_feishu(msg):
+    try:
+        import requests
+        data = {"msg_type": "text", "content": {"text": msg}}
+        requests.post(FEISHU_WEBHOOK, json=data, timeout=5)
+    except Exception as e:
+        logger.error(f"飞书通知失败: {e}")
+
 DATA_DIR = r"c:\Users\Administrator\Documents\trae_projects\L2 DLL\data\shared"
 TICKS_DIR = os.path.join(DATA_DIR, "ticks")
 TDX_DIR = r"D:\new_tdx64\T0002"
@@ -80,6 +90,8 @@ class TDXDataServer:
         self.current_batch_idx = 0
         self._snapshot_versions = {}
         self._config_mtime = 0
+        self._health_check_fail_count = 0
+        self._alert_sent = False
         self.stats = {
             "start_time": time.time(),
             "total_snapshots": 0,
@@ -552,11 +564,11 @@ class TDXDataServer:
     
     def _process_snapshot(self, code: str, snapshot) -> None:
         if isinstance(snapshot, dict):
-            price = float(snapshot.get("last_price", 0) or snapshot.get("Now", 0) or 0)
-            current_vol = int(snapshot.get("volume", 0) or snapshot.get("Volume", 0) or 0)
+            price = float(snapshot.get("Now") or snapshot.get("last_price") or 0)
+            current_vol = int(snapshot.get("Volume") or snapshot.get("volume") or 0)
         else:
-            price = float(getattr(snapshot, 'last_price', 0) or getattr(snapshot, 'Now', 0) or 0)
-            current_vol = int(getattr(snapshot, 'volume', 0) or getattr(snapshot, 'Volume', 0) or 0)
+            price = float(getattr(snapshot, 'Now', 0) or getattr(snapshot, 'last_price', 0) or 0)
+            current_vol = int(getattr(snapshot, 'Volume', 0) or getattr(snapshot, 'volume', 0) or 0)
 
         if not price or not current_vol:
             logger.debug(f"跳过无效快照 {code}: price={price}, vol={current_vol}")
@@ -659,19 +671,57 @@ class TDXDataServer:
         self._stock_name_cache[code] = name_from_block
         return name_from_block
 
+    def _health_check(self) -> None:
+        if not self.shm_buffer:
+            logger.warning("健康检查: 共享内存未初始化")
+            self._health_check_fail_count += 1
+            self._check_and_send_alert()
+            return
+
+        sample_codes = list(self.monitored_stocks)[:3]
+        has_error = False
+        for code in sample_codes:
+            quote = self.shm_buffer.read_quote(code)
+            if quote is None:
+                logger.warning(f"健康检查: {code} 共享内存读取失败")
+                has_error = True
+                continue
+            if quote.code != code:
+                logger.warning(f"健康检查: {code} 数据错乱，读取到 {quote.code}")
+                has_error = True
+            if not quote.name or quote.name.startswith("股票"):
+                logger.warning(f"健康检查: {code} 名称异常: {quote.name}")
+                has_error = True
+
+        if has_error:
+            self._health_check_fail_count += 1
+        else:
+            self._health_check_fail_count = 0
+
+        self._check_and_send_alert()
+
+    def _check_and_send_alert(self) -> None:
+        if self._health_check_fail_count >= 3:
+            if not self._alert_sent:
+                now = datetime.now().strftime("%H:%M")
+                msg = f"{now} 服务器无法正常工作，请重新启动。"
+                send_feishu(msg)
+                logger.warning(f"发送飞书报警: {msg}")
+                self._alert_sent = True
+
     def _save_snapshot(self, code: str, snapshot) -> None:
         try:
             if isinstance(snapshot, dict):
-                volume = int(snapshot.get('volume', 0) or snapshot.get('Volume', 0) or 0)
-                amount = float(snapshot.get('amount', 0) or snapshot.get('Amount', 0) or 0)
+                volume = int(snapshot.get('Volume') or snapshot.get('volume') or 0)
+                amount = float(snapshot.get('Amount') or snapshot.get('amount') or 0)
             else:
-                volume = int(getattr(snapshot, 'volume', 0) or getattr(snapshot, 'Volume', 0) or 0)
-                amount = float(getattr(snapshot, 'amount', 0) or getattr(snapshot, 'Amount', 0) or 0)
+                volume = int(getattr(snapshot, 'Volume', 0) or getattr(snapshot, 'volume', 0) or 0)
+                amount = float(getattr(snapshot, 'Amount', 0) or getattr(snapshot, 'amount', 0) or 0)
 
             quote = StockQuote(
                 code=code,
                 name=self._get_stock_name_with_cache(code),
-                last_price=float(self._get_attr(snapshot, 'last_price', self._get_attr(snapshot, 'Now', 0))),
+                last_price=float(self._get_attr(snapshot, 'Now') or self._get_attr(snapshot, 'last_price', 0)),
                 open=float(self._get_attr(snapshot, 'open', 0)),
                 high=float(self._get_attr(snapshot, 'high', 0)),
                 low=float(self._get_attr(snapshot, 'low', 0)),
@@ -688,6 +738,25 @@ class TDXDataServer:
             )
 
             self.shm_buffer.write_quote(quote)
+
+            # 自检：写入后立即读取验证
+            verify_quote = self.shm_buffer.read_quote(code)
+            if verify_quote is None:
+                logger.error(f"自检失败: {code} 写入后无法读取")
+                self._write_fail_count = getattr(self, '_write_fail_count', 0) + 1
+                if self._write_fail_count >= 3:
+                    now = datetime.now().strftime("%H:%M")
+                    msg = f"{now} 服务器共享内存写入异常，请检查。"
+                    send_feishu(msg)
+                    self._write_fail_count = 0
+            elif verify_quote.code != code:
+                logger.error(f"自检失败: {code} 数据错乱，读取到 {verify_quote.code}")
+                self._write_fail_count = getattr(self, '_write_fail_count', 0) + 1
+            elif abs(verify_quote.last_price - quote.last_price) > 0.01:
+                logger.error(f"自检失败: {code} 价格不匹配，写入={quote.last_price}，读取={verify_quote.last_price}")
+                self._write_fail_count = getattr(self, '_write_fail_count', 0) + 1
+            else:
+                self._write_fail_count = 0
 
         except Exception as e:
             logger.error(f"保存快照失败 {code}: {e}")
@@ -712,6 +781,7 @@ class TDXDataServer:
 
                 now = time.time()
                 if now - last_status_time >= 10:
+                    self._health_check()
                     logger.info(f"状态: 监控股票: {len(self.monitored_stocks)}, 快照版本数: {len(self._snapshot_versions)}")
                     last_status_time = now
 
