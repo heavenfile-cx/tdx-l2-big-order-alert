@@ -151,20 +151,25 @@ class SharedMemoryBuffer:
     BUFFER_INDEX_SIZE = 4
     BUFFER_INDEX_COUNT = 4096
     LOCK_SIZE = 64
+    PAGE_READWRITE = 0x04
+    FILE_MAP_ALL_ACCESS = 0xF001F
 
     def __init__(self, name: str = "tdx_l2_shared_mem", create: bool = False):
         self.name = name
         self.size = 100 * 1024 * 1024
         self.shm = None
+        self.handle = None
+        self.view = None
+        self._current_pos = 0
+        self._is_writer = create
         self.entry_size = self.ENTRY_SIZE_PER_BUFFER * 2
         self.stocks_region_size = self.MAX_STOCKS * self.entry_size
         self.ticks_entry_size = 4 + self.BUFFER_DATA_SIZE
         self.ticks_region_size = self.MAX_TICKS * self.ticks_entry_size
         self.ticks_region_offset = self.HEADER_SIZE + self.stocks_region_size
-        self._init_shm(create)
+        self._init_windows_shm(create)
         self._local_cache = {}
         self._cache_lock = threading.Lock()
-        self._is_writer = create
         if create:
             self._write_lock_file = os.path.join(os.path.expanduser("~"), f"{self.name}_write.lock")
             try:
@@ -180,17 +185,73 @@ class SharedMemoryBuffer:
         else:
             self._write_lock_fd = None
 
-    def _init_shm(self, create: bool = False):
+    def _init_windows_shm(self, create: bool = False):
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+
+        CreateFileMappingW = kernel32.CreateFileMappingW
+        CreateFileMappingW.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_wchar_p]
+        CreateFileMappingW.restype = ctypes.c_void_p
+
+        OpenFileMappingW = kernel32.OpenFileMappingW
+        OpenFileMappingW.argtypes = [ctypes.c_ulong, ctypes.c_bool, ctypes.c_wchar_p]
+        OpenFileMappingW.restype = ctypes.c_void_p
+
+        MapViewOfFile = kernel32.MapViewOfFile
+        MapViewOfFile.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_size_t]
+        MapViewOfFile.restype = ctypes.c_void_p
+
+        self._MapViewOfFile = MapViewOfFile
+        self._CreateFileMappingW = CreateFileMappingW
+        self._OpenFileMappingW = OpenFileMappingW
+
+        shm_name = f"Global\\{self.name}"
+
         try:
             if create:
-                self.shm = mmap.mmap(-1, self.size, self.name)
-                logger.info(f"共享内存创建: {self.name}, 大小: {self.size // 1024 // 1024}MB")
+                self.handle = CreateFileMappingW(-1, None, self.PAGE_READWRITE, 0, self.size, shm_name)
+                if not self.handle:
+                    raise Exception("CreateFileMappingW failed")
+                logger.info(f"共享内存创建: {shm_name}, 大小: {self.size // 1024 // 1024}MB")
             else:
-                self.shm = mmap.mmap(0, self.size, self.name)
-                logger.info(f"共享内存连接: {self.name}, 大小: {self.size // 1024 // 1024}MB")
+                self.handle = OpenFileMappingW(self.FILE_MAP_ALL_ACCESS, False, shm_name)
+                if not self.handle:
+                    raise Exception("OpenFileMappingW failed")
+                logger.info(f"共享内存连接: {shm_name}, 大小: {self.size // 1024 // 1024}MB")
+
+            self.view = MapViewOfFile(self.handle, self.FILE_MAP_ALL_ACCESS, 0, 0, self.size)
+            if not self.view:
+                raise Exception("MapViewOfFile failed")
+
+            self.shm = self
+
         except Exception as e:
             logger.error(f"共享内存初始化失败: {e}")
             raise
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        if whence == 0:
+            self._current_pos = offset
+        elif whence == 1:
+            self._current_pos += offset
+        elif whence == 2:
+            self._current_pos = self.size + offset
+        return self._current_pos
+
+    def read(self, length: int) -> bytes:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        buf = ctypes.create_string_buffer(length)
+        ctypes.memmove(buf, self.view + self._current_pos, length)
+        self._current_pos += length
+        return buf.raw
+
+    def write(self, data: bytes) -> int:
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        ctypes.memmove(self.view + self._current_pos, data, len(data))
+        self._current_pos += len(data)
+        return len(data)
 
     def _get_stock_base_offset(self, code: str) -> int:
         code_hash = zlib.crc32(code.encode()) % self.MAX_STOCKS
@@ -202,7 +263,7 @@ class SharedMemoryBuffer:
 
     def _get_buffer_index_offset(self, code: str) -> int:
         code_hash = zlib.crc32(code.encode()) % self.MAX_STOCKS
-        return code_hash * self.BUFFER_INDEX_SIZE
+        return self.HEADER_SIZE + code_hash * self.BUFFER_INDEX_SIZE
 
     def _get_ticks_base_offset(self, code: str) -> int:
         code_hash = zlib.crc32(code.encode()) % self.MAX_TICKS
@@ -344,9 +405,17 @@ class SharedMemoryBuffer:
             return []
 
     def close(self):
-        if self.shm:
-            self.shm.close()
-            self.shm = None
+        if self.view:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            kernel32.UnmapViewOfFile(ctypes.c_void_p(self.view))
+            self.view = None
+        if self.handle:
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            kernel32.CloseHandle(ctypes.c_void_p(self.handle))
+            self.handle = None
+        self.shm = None
         if self._is_writer and hasattr(self, '_write_lock_fd') and self._write_lock_fd is not None:
             try:
                 os.close(self._write_lock_fd)
