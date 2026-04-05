@@ -27,6 +27,7 @@ import signal
 import logging
 import threading
 from datetime import datetime, time as dt_time, timedelta
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from tdx_unified_server_with_consumer import SharedMemoryBuffer, TickData, StockQuote, BlockLoader
 from ddyj_single_file import BlockNameMapper
@@ -104,7 +105,10 @@ class TDXDataServer:
         self.block_mapper = BlockNameMapper()
         self.block_mapper.set_api_provider(self.block_loader.get_block_stocks)
         self.block_mapper._loaded = True
-        self._stock_name_cache = {}
+        self._stock_name_cache = OrderedDict()
+        self._stock_name_cache_max_size = 1000
+        self.executor = None
+        self._last_config_check = 0
 
     def _init_tq(self) -> bool:
         try:
@@ -501,6 +505,11 @@ class TDXDataServer:
         if not os.path.exists(CONFIG_TXT):
             return False
 
+        now = time.time()
+        if now - self._last_config_check < 5:
+            return False
+        self._last_config_check = now
+
         try:
             mtime = os.path.getmtime(CONFIG_TXT)
             if mtime != self._config_mtime:
@@ -525,9 +534,11 @@ class TDXDataServer:
         end = min(start + BATCH_SIZE, len(self.monitored_stocks))
         batch_codes = self.monitored_stocks[start:end]
 
-        with ThreadPoolExecutor(max_workers=FETCH_THREADS) as executor:
-            futures = {executor.submit(self._get_snapshot_safe, code): code for code in batch_codes}
-            for future in as_completed(futures):
+        if self.executor is None:
+            self.executor = ThreadPoolExecutor(max_workers=FETCH_THREADS)
+
+        futures = {self.executor.submit(self._get_snapshot_safe, code): code for code in batch_codes}
+        for future in as_completed(futures):
                 code = futures[future]
                 try:
                     snapshot = future.result()
@@ -646,15 +657,18 @@ class TDXDataServer:
             val = obj.get(name, default)
         else:
             val = getattr(obj, name, default)
-        return val if val else default
+        return val if val is not None else default
     
     def _get_stock_name_with_cache(self, code: str) -> str:
         if code in self._stock_name_cache:
+            self._stock_name_cache.move_to_end(code)
             return self._stock_name_cache[code]
 
         name_from_block = self.block_loader.get_stock_name(code)
         if name_from_block and not name_from_block.startswith("股票"):
             self._stock_name_cache[code] = name_from_block
+            if len(self._stock_name_cache) > self._stock_name_cache_max_size:
+                self._stock_name_cache.popitem(last=False)
             return name_from_block
 
         if self.tq:
@@ -664,11 +678,15 @@ class TDXDataServer:
                     name = info.get('Name') or info.get('name') or info.get('stock_name', '')
                     if name:
                         self._stock_name_cache[code] = name
+                        if len(self._stock_name_cache) > self._stock_name_cache_max_size:
+                            self._stock_name_cache.popitem(last=False)
                         return name
             except Exception as e:
                 logger.debug(f"获取股票名称失败 {code}: {e}")
 
         self._stock_name_cache[code] = name_from_block
+        if len(self._stock_name_cache) > self._stock_name_cache_max_size:
+            self._stock_name_cache.popitem(last=False)
         return name_from_block
 
     def _health_check(self) -> None:
@@ -831,6 +849,9 @@ class TDXDataServer:
         logger.info("服务器停止中...")
         self.running = False
         self.stop_event.set()
+        if self.executor:
+            self.executor.shutdown(wait=True)
+            self.executor = None
         if self.tq:
             try:
                 self.tq.close()
