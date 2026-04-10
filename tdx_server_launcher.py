@@ -93,6 +93,8 @@ class TDXDataServer:
         self._config_mtime = 0
         self._health_check_fail_count = 0
         self._alert_sent = False
+        self._last_alert_time = 0
+        self._alert_interval = 300
         self.stats = {
             "start_time": time.time(),
             "total_snapshots": 0,
@@ -693,7 +695,6 @@ class TDXDataServer:
         if not self.shm_buffer:
             logger.warning("健康检查: 共享内存未初始化")
             self._health_check_fail_count += 1
-            self._check_and_send_alert()
             return
 
         sample_codes = list(self.monitored_stocks)[:3]
@@ -713,19 +714,17 @@ class TDXDataServer:
 
         if has_error:
             self._health_check_fail_count += 1
+            if self._health_check_fail_count >= 3 and not self._alert_sent:
+                now = time.time()
+                if now - self._last_alert_time >= self._alert_interval:
+                    msg = f"{datetime.now().strftime('%H:%M')} 服务器无法正常工作，请重新启动。"
+                    send_feishu(msg)
+                    logger.warning(f"发送飞书报警: {msg}")
+                    self._alert_sent = True
+                    self._last_alert_time = now
         else:
             self._health_check_fail_count = 0
-
-        self._check_and_send_alert()
-
-    def _check_and_send_alert(self) -> None:
-        if self._health_check_fail_count >= 3:
-            if not self._alert_sent:
-                now = datetime.now().strftime("%H:%M")
-                msg = f"{now} 服务器无法正常工作，请重新启动。"
-                send_feishu(msg)
-                logger.warning(f"发送飞书报警: {msg}")
-                self._alert_sent = True
+            self._alert_sent = False
 
     def _save_snapshot(self, code: str, snapshot) -> None:
         try:
