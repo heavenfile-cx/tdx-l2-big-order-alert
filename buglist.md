@@ -1,5 +1,11 @@
 # Bug List
 
+## 2026-04-10
+
+【2026-04-10】共享内存hash碰撞导致客户端读取失败 | 实现线性探测开放寻址法，索引存储股票代码(10字节)+active_buffer(4字节)，线性探测找空槽 | 已测试通过 | 错误归因：crc32碰撞（如300374.SZ/000593.SZ/301031.SZ都hash到槽618）
+
+---
+
 ## 2026-04-07
 
 【2026-04-07】tdx_server_launcher进程自检逻辑误判客户端 | 修改进程检测条件：`'tdx_server_launcher' in cmdline and 'ddyj_single_file' not in cmdline` | 已修复并部署 | 错误归因：进程检测使用了OR逻辑，把客户端进程误认为TQ策略进程

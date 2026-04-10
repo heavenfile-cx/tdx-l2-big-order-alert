@@ -144,29 +144,31 @@ class TickData:
 
 class SharedMemoryBuffer:
     HEADER_SIZE = 4096
-    MAX_STOCKS = 1000
+    MAX_STOCKS = 2048
     MAX_TICKS = 200
     BUFFER_DATA_SIZE = 32 * 1024
     ENTRY_SIZE_PER_BUFFER = 4 + BUFFER_DATA_SIZE
-    BUFFER_INDEX_SIZE = 4
-    BUFFER_INDEX_COUNT = 4096
+    BUFFER_INDEX_SIZE = 16
+    BUFFER_INDEX_COUNT = 2048
     LOCK_SIZE = 64
     PAGE_READWRITE = 0x04
     FILE_MAP_ALL_ACCESS = 0xF001F
 
     def __init__(self, name: str = "tdx_l2_shared_mem", create: bool = False):
         self.name = name
-        self.size = 100 * 1024 * 1024
+        self.size = 150 * 1024 * 1024
         self.shm = None
         self.handle = None
         self.view = None
         self._current_pos = 0
         self._is_writer = create
         self.entry_size = self.ENTRY_SIZE_PER_BUFFER * 2
+        self.index_region_size = self.BUFFER_INDEX_COUNT * self.BUFFER_INDEX_SIZE
         self.stocks_region_size = self.MAX_STOCKS * self.entry_size
         self.ticks_entry_size = 4 + self.BUFFER_DATA_SIZE
         self.ticks_region_size = self.MAX_TICKS * self.ticks_entry_size
-        self.ticks_region_offset = self.HEADER_SIZE + self.stocks_region_size
+        self.data_region_offset = self.index_region_size
+        self.ticks_region_offset = self.index_region_size + self.stocks_region_size
         self._init_windows_shm(create)
         self._local_cache = {}
         self._cache_lock = threading.Lock()
@@ -253,17 +255,39 @@ class SharedMemoryBuffer:
         self._current_pos += len(data)
         return len(data)
 
+    def _find_slot(self, code: str, for_write: bool = False) -> int:
+        code_hash = zlib.crc32(code.encode()) % self.BUFFER_INDEX_COUNT
+        first_empty = -1
+        code_bytes = code.encode('utf-8')[:10].ljust(10, b'\x00')
+        for i in range(self.BUFFER_INDEX_COUNT):
+            slot = (code_hash + i) % self.BUFFER_INDEX_COUNT
+            offset = slot * self.BUFFER_INDEX_SIZE
+            self.shm.seek(offset)
+            data = self.shm.read(self.BUFFER_INDEX_SIZE)
+            if len(data) < 12:
+                if first_empty < 0:
+                    first_empty = slot
+                if for_write:
+                    return slot
+                return first_empty
+            stored_code = data[:10].rstrip(b'\x00').decode('utf-8', errors='ignore')
+            if stored_code == code:
+                return slot
+            if not stored_code and first_empty < 0:
+                first_empty = slot
+        return first_empty if first_empty >= 0 else code_hash
+
     def _get_stock_base_offset(self, code: str) -> int:
-        code_hash = zlib.crc32(code.encode()) % self.MAX_STOCKS
-        return self.HEADER_SIZE + code_hash * self.entry_size
+        slot = self._find_slot(code, for_write=False)
+        return self.data_region_offset + slot * self.entry_size
 
     def _get_buffer_offset(self, code: str, buffer_idx: int) -> int:
         base = self._get_stock_base_offset(code)
         return base + buffer_idx * self.ENTRY_SIZE_PER_BUFFER
 
     def _get_buffer_index_offset(self, code: str) -> int:
-        code_hash = zlib.crc32(code.encode()) % self.MAX_STOCKS
-        return self.HEADER_SIZE + code_hash * self.BUFFER_INDEX_SIZE
+        slot = self._find_slot(code, for_write=False)
+        return slot * self.BUFFER_INDEX_SIZE
 
     def _get_ticks_base_offset(self, code: str) -> int:
         code_hash = zlib.crc32(code.encode()) % self.MAX_TICKS
@@ -272,7 +296,7 @@ class SharedMemoryBuffer:
     def _get_active_buffer(self, code: str) -> int:
         try:
             index_offset = self._get_buffer_index_offset(code)
-            self.shm.seek(index_offset)
+            self.shm.seek(index_offset + 10)
             data = self.shm.read(4)
             if len(data) < 4:
                 return 0
@@ -282,17 +306,26 @@ class SharedMemoryBuffer:
 
     def _set_active_buffer(self, code: str, buffer_idx: int) -> int:
         try:
-            index_offset = self._get_buffer_index_offset(code)
+            slot = self._find_slot(code, for_write=True)
+            index_offset = slot * self.BUFFER_INDEX_SIZE
             self.shm.seek(index_offset)
+            self.shm.write(code.encode('utf-8')[:10].ljust(10, b'\x00'))
             self.shm.write(struct.pack('I', buffer_idx))
             return buffer_idx
         except:
             return buffer_idx
 
     def _switch_buffer(self, code: str) -> int:
-        current = self._get_active_buffer(code)
+        slot = self._find_slot(code, for_write=True)
+        index_offset = slot * self.BUFFER_INDEX_SIZE
+        self.shm.seek(index_offset)
+        self.shm.write(code.encode('utf-8')[:10].ljust(10, b'\x00'))
+        self.shm.seek(index_offset + 10)
+        data = self.shm.read(4)
+        current = struct.unpack('I', data)[0] & 1 if len(data) == 4 else 0
         new_buffer = 1 - current
-        self._set_active_buffer(code, new_buffer)
+        self.shm.seek(index_offset + 10)
+        self.shm.write(struct.pack('I', new_buffer))
         return new_buffer
 
     def write_quote(self, quote: StockQuote) -> bool:
@@ -301,8 +334,18 @@ class SharedMemoryBuffer:
             return False
         try:
             code = quote.code
-            inactive_buffer = self._switch_buffer(code)
-            write_offset = self._get_buffer_offset(code, inactive_buffer)
+            slot = self._find_slot(code, for_write=True)
+            index_offset = slot * self.BUFFER_INDEX_SIZE
+            self.shm.seek(index_offset)
+            self.shm.write(code.encode('utf-8')[:10].ljust(10, b'\x00'))
+            self.shm.seek(index_offset + 10)
+            data = self.shm.read(4)
+            current = struct.unpack('I', data)[0] & 1 if len(data) == 4 else 0
+            inactive_buffer = 1 - current
+            self.shm.seek(index_offset + 10)
+            self.shm.write(struct.pack('I', inactive_buffer))
+
+            write_offset = self.data_region_offset + slot * self.entry_size + inactive_buffer * self.ENTRY_SIZE_PER_BUFFER
 
             data = json.dumps(quote.to_dict(), ensure_ascii=False)
             data_bytes = data.encode('utf-8')
