@@ -700,7 +700,7 @@ class TDXDataServer:
         sample_codes = list(self.monitored_stocks)[:3]
         has_error = False
         for code in sample_codes:
-            quote = self.shm_buffer.read_quote(code)
+            quote = self.shm_buffer.read_quote_raw(code)
             if quote is None:
                 logger.warning(f"健康检查: {code} 共享内存读取失败")
                 has_error = True

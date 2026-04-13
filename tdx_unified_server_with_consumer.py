@@ -413,6 +413,33 @@ class SharedMemoryBuffer:
             logger.debug(f"读取行情失败 {code}: {e}")
             return cached
 
+    def read_quote_raw(self, code: str) -> Optional[StockQuote]:
+        try:
+            active_buffer = self._get_active_buffer(code)
+            read_offset = self._get_buffer_offset(code, active_buffer)
+
+            self.shm.seek(read_offset)
+            len_bytes = self.shm.read(4)
+            if len(len_bytes) < 4:
+                return None
+
+            data_len = struct.unpack('I', len_bytes)[0]
+            if data_len == 0 or data_len > self.BUFFER_DATA_SIZE:
+                return None
+
+            data_bytes = self.shm.read(data_len)
+            data = data_bytes.decode('utf-8').rstrip('\0')
+            d = json.loads(data)
+
+            if d.get('code') != code:
+                logger.warning(f"共享内存hash碰撞: 请求 {code}, 读取 {d.get('code')}, offset={read_offset}")
+                return None
+
+            return StockQuote.from_dict(d)
+        except Exception as e:
+            logger.debug(f"读取行情失败 {code}: {e}")
+            return None
+
     def write_ticks(self, code: str, ticks: List[TickData]) -> bool:
         try:
             base = self._get_ticks_base_offset(code)
